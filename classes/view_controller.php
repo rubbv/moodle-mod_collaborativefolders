@@ -26,8 +26,8 @@ namespace mod_collaborativefolders;
 
 use mod_collaborativefolders\local\clients\system_folder_access;
 use mod_collaborativefolders\local\clients\user_folder_access;
-use mod_collaborativefolders\local\sharing\share_exists_exception;
 use mod_collaborativefolders\local\sharing\share_failed_exception;
+use mod_collaborativefolders\local\sharing\share_exists_exception;
 use mod_collaborativefolders\output\statusinfo;
 use mod_collaborativefolders\output\renderer;
 
@@ -82,6 +82,8 @@ class view_controller {
             // If a folder form (that is inside $userfolders) is submitted, validate it and maybe create the share.
             // Redirects to self if something interesting has happened.
             self::handle_folder_form_submitted($userfolders, $cm, $userclient, $systemclient, $context);
+            // If a permissions form is submitted, change a user's share permissions (US-4).
+            self::handle_share_permission_change($cm, $systemclient, $context);
         }
 
         // Start output.
@@ -236,7 +238,10 @@ class view_controller {
                     $cm->id,
                     $link->link,
                     $userclient->link_from_foldername($link->link),
-                    $warning
+                    $warning,
+                    $isteacher,
+                    $systemclientcanshare,
+                    $systemclient
                 );
             }
         }
@@ -281,6 +286,108 @@ class view_controller {
             $forms[$f->id] = $form;
         }
         return $forms;
+    }
+
+    /**
+     * Handle a share permission change submitted by a teacher (US-4: revoke the right to edit).
+     * The permissions form posts the course module, the group and the NC user to change, plus the
+     * new permission level (or 'delete' to remove the share entirely). On success the change is
+     * stored in the link record and an event is triggered.
+     *
+     * @param \cm_info $cm current coursemodule
+     * @param system_folder_access $systemclient connected system client
+     * @param \context_module $context context of the current coursemodule
+     */
+    public static function handle_share_permission_change(
+        \cm_info $cm,
+        system_folder_access $systemclient,
+        \context_module $context
+    ) {
+        global $DB, $USER;
+
+        // The permissions form is only rendered (and thus submittable) with explicit groupid/username params;
+        // if they are missing, nothing was submitted.
+        $groupid = optional_param('groupid', -1, PARAM_INT);
+        $username = optional_param('username', '', PARAM_RAW);
+        if ($groupid < 0 || $username === '') {
+            return;
+        }
+
+        $form = new \mod_collaborativefolders\permissions_form(null, [
+            'cmid' => $cm->id,
+            'groupid' => $groupid,
+            'username' => $username,
+        ]);
+        if (!($fromform = $form->get_data())) {
+            return;
+        }
+
+        $username = (string)$fromform->username;
+        $permlevel = (int)$fromform->permissions;
+
+        $servicename = get_config('collaborativefolders', 'servicename');
+        $nextpage = new \moodle_url('/mod/collaborativefolders/view.php#folder-' . $groupid, ['id' => $cm->id]);
+
+        $sharepath = toolbox::get_base_path($cm->id);
+        if ($groupid !== 0) {
+            $sharepath .= '/' . toolbox::get_group_folder($groupid);
+        }
+
+        $linkrec = $DB->get_record('collaborativefolders_link', ['cmid' => $cm->id, 'groupid' => $groupid,
+            'owncloudusername' => $username]);
+
+        try {
+            if ($permlevel === 0) {
+                // Delete the share entirely.
+                $systemclient->delete_share($sharepath, $username);
+            } else {
+                $systemclient->update_share_permissions($sharepath, $username, $permlevel);
+            }
+        } catch (share_failed_exception $e) {
+            if ($permlevel === 0) {
+                // Nothing to fall back to for deletions.
+                redirect($nextpage, get_string('permission_change_failed', 'mod_collaborativefolders', $servicename),
+                    null, \core\output\notification::NOTIFY_ERROR);
+            }
+            // Fallback: the remote system refused the permission change (e.g. downgrading below the
+            // minimum). Recreate the share with the new permissions; files remain in the folder.
+            try {
+                $chosenname = $linkrec && !empty($linkrec->link) ? (string)$linkrec->link : $username;
+                $systemclient->delete_share($sharepath, $username);
+                $systemclient->generate_share($sharepath, $username, $chosenname, $permlevel);
+            } catch (\moodle_exception $e2) {
+                redirect($nextpage, get_string('permission_change_failed', 'mod_collaborativefolders', $servicename),
+                    null, \core\output\notification::NOTIFY_ERROR);
+            }
+        }
+
+        // Update the link record (permissions and share id).
+        if ($linkrec) {
+            $DB->set_field('collaborativefolders_link', 'permissions', $permlevel, ['id' => $linkrec->id]);
+        }
+
+        $event = \mod_collaborativefolders\event\share_permissions_changed::create([
+            'context' => $context,
+            'objectid' => $cm->instance,
+            'other' => [
+                'cmid' => $cm->id,
+                'groupid' => $groupid,
+                'username' => $username,
+                'permissions' => $permlevel,
+            ],
+        ]);
+        $event->trigger();
+
+        if ($permlevel === 0) {
+            redirect($nextpage, get_string('permission_deleted_done', 'mod_collaborativefolders', $servicename),
+                null, \core\output\notification::NOTIFY_SUCCESS);
+        }
+        if ($permlevel === \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ) {
+            redirect($nextpage, get_string('permission_readonly_done', 'mod_collaborativefolders', $servicename),
+                null, \core\output\notification::NOTIFY_SUCCESS);
+        }
+        redirect($nextpage, get_string('permission_edit_done', 'mod_collaborativefolders', $servicename),
+            null, \core\output\notification::NOTIFY_SUCCESS);
     }
 
     /**

@@ -34,7 +34,9 @@ use mod_collaborativefolders\configuration_exception;
 use mod_collaborativefolders\issuer_management;
 use mod_collaborativefolders\local\sharing\share_exists_exception;
 use mod_collaborativefolders\local\sharing\share_failed_exception;
+use mod_collaborativefolders\local\sharing\share_not_found_exception;
 use repository_nextcloud\ocs_client;
+use mod_collaborativefolders\local\clients\cf_ocs_client;
 
 /**
  * ownCloud client wrapper, intended for operations on a system account.
@@ -62,7 +64,7 @@ class system_folder_access {
 
     /**
      * OCS Rest client for a system account
-     * @var \repository_nextcloud\ocs_client
+     * @var \mod_collaborativefolders\local\clients\cf_ocs_client
      */
     private $ocsclient = null;
 
@@ -119,7 +121,7 @@ class system_folder_access {
             throw new configuration_exception(get_string('technicalnotloggedin', 'mod_collaborativefolders'));
         }
 
-        $this->ocsclient = new ocs_client($this->systemclient);
+        $this->ocsclient = new cf_ocs_client($this->systemclient);
     }
 
     /**
@@ -171,16 +173,106 @@ class system_folder_access {
     }
 
     /**
+     * Get the existing share of the given path to the given user.
+     * The share is expected to live directly on the folder (as created by generate_share()).
+     *
+     * @param string $path
+     * @param string $username
+     * @return \SimpleXMLElement|null Share element of the user (or null if not found)
+     */
+    public function get_existing_share(string $path, string $username): ?\SimpleXMLElement {
+        $response = $this->ocsclient->call('get_shares', [
+            'path' => $path,
+            'reshares' => false,
+            'subfiles' => false,
+        ]);
+        $xml = simplexml_load_string($response);
+        if ($xml === false || (string)$xml->meta->status !== 'ok') {
+            return null;
+        }
+        return self::find_share_element($xml->data, $username);
+    }
+
+    /**
+     * Find a user's share element within a `data` node of a get_shares response.
+     * @param \SimpleXMLElement|null $data
+     * @param string $username
+     * @return \SimpleXMLElement|null
+     */
+    private static function find_share_element(\SimpleXMLElement $data, string $username): ?\SimpleXMLElement {
+        if ($data === null) {
+            return null;
+        }
+        foreach ($data->element as $share) {
+            if ((string)$share->share_with === $username) {
+                return $share;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Change the permissions of an existing user share of a folder (US-4).
+     * Permissions are the OCS bitmask: 1=read, 2=update, 4=create, 8=delete, 16=share
+     * (e.g. 31=all, 19=read/update/create/delete, 1=read-only).
+     *
+     * @param string $path path of the folder as owned by the system account.
+     * @param string $username Receiving user of the share.
+     * @param int $permissions New permissions bitmask.
+     * @throws share_not_found_exception If no share of $username to $path exists.
+     * @throws share_failed_exception If the OCS API call failed.
+     */
+    public function update_share_permissions(string $path, string $username, int $permissions): void {
+        $share = $this->get_existing_share($path, $username);
+        if ($share === null) {
+            throw new share_not_found_exception(get_string('share_not_found_exception', 'mod_collaborativefolders', $username));
+        }
+        $shareid = (int)$share->id;
+        $response = $this->ocsclient->call('update_share', [
+            'share_id' => $shareid,
+            'permissions' => $permissions,
+        ]);
+        $xml = simplexml_load_string($response);
+        if ($xml === false || (string)$xml->meta->status !== 'ok') {
+            throw new share_failed_exception(get_string('ocserror', 'mod_collaborativefolders'));
+        }
+    }
+
+    /**
+     * Delete the existing user share of a folder (fallback for permission changes
+     * that the remote system refuses, e.g. downgrading below the required minimum).
+     *
+     * @param string $path path of the folder as owned by the system account.
+     * @param string $username Receiving user of the share.
+     * @throws share_not_found_exception If no share of $username to $path exists.
+     * @throws share_failed_exception If the OCS API call failed.
+     */
+    public function delete_share(string $path, string $username): void {
+        $share = $this->get_existing_share($path, $username);
+        if ($share === null) {
+            throw new share_not_found_exception(get_string('share_not_found_exception', 'mod_collaborativefolders', $username));
+        }
+        $response = $this->ocsclient->call('delete_share', [
+            'share_id' => (int)$share->id,
+        ]);
+        $xml = simplexml_load_string($response);
+        if ($xml === false || (string)$xml->meta->status !== 'ok') {
+            throw new share_failed_exception(get_string('ocserror', 'mod_collaborativefolders'));
+        }
+    }
+
+    /**
      * Method for share creation in ownCloud. A folder is shared privately with a specific user.
      *
      * @param string $path path to the folder (relative to sharing private storage).
      * @param string $username Receiving ownCloud username.
      * @param string|null $chosenname (optional) the name of the shared folder within the user's ownCloud
+     * @param int $permissions (optional) permissions bitmask, defaults to all permissions.
      * @return \SimpleXMLElement Excerpt from the XML response on success.
      * @throws share_exists_exception If the folder had already been shared prior.
      * @throws share_failed_exception If calling the OCS API resulted in an unknown state.
      */
-    public function generate_share(string $path, string $username, string|null $chosenname = null) {
+    public function generate_share(string $path, string $username, string|null $chosenname = null, int $permissions = ocs_client::SHARE_PERMISSION_ALL) {
         $this->verify_system_access();
 
         if (!$this->make_folder($path)) {
@@ -191,7 +283,7 @@ class system_folder_access {
             'path' => $path,
             'shareType' => ocs_client::SHARE_TYPE_USER,
             'shareWith' => $username,
-            'permissions' => ocs_client::SHARE_PERMISSION_ALL, // Meaning read, update, create, delete, share.
+            'permissions' => $permissions,
         ];
         if ($chosenname !== null) {
             $chosenname = \core_text::substr($chosenname, 0, 64); // Make sure the name is <= 64 characters.
@@ -225,32 +317,11 @@ class system_folder_access {
      * @return string|null
      */
     public function get_existing_share_path(string $path, string $username) {
-
-        // Get all the shares for the given path.
-        $response = $this->ocsclient->call('get_shares', [
-            'path' => $path,
-            'reshares' => false,
-            'subfiles' => false,
-        ]);
-        $xml = simplexml_load_string($response);
-        if ($xml === false) {
+        $share = $this->get_existing_share($path, $username);
+        if ($share === null) {
             return null;
         }
-        if ((string)$xml->meta->status !== 'ok') {
-            return null;
-        }
-
-        // Loop through each of the shares.
-        foreach ($xml->data->element as $share) {
-            if ((string)$share->share_with !== $username) {
-                // Share isn't to the user we're interested in - skip it.
-                continue;
-            }
-            // We've found the share we wanted - return the path it is shared to.
-            return (string)$share->file_target;
-        }
-        // Not found the requested user in the list of shares.
-        return null;
+        return (string)$share->file_target;
     }
 
     /**

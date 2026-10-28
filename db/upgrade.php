@@ -58,5 +58,19 @@ function xmldb_collaborativefolders_upgrade($oldversion = 0) {
         upgrade_mod_savepoint(true, 2018110201, 'collaborativefolders');
     }
 
+    if ($oldversion < 2026102500) {
+        // US-4: store the permissions bitmask of each user's share in the link record.
+        $table = new xmldb_table('collaborativefolders_link');
+        $field = new xmldb_field('permissions', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '31', 'owncloudusername');
+
+        // Conditionally launch add field permissions.
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+
+        // Collaborativefolders savepoint reached.
+        upgrade_mod_savepoint(true, 2026102500, 'collaborativefolders');
+    }
+
     return true;
 }

@@ -32,7 +32,9 @@ use core\output\pix_icon;
 use core\output\plugin_renderer_base;
 use mod_collaborativefolders\name_form;
 use mod_collaborativefolders\output\statusinfo;
+use mod_collaborativefolders\permissions_form;
 use mod_collaborativefolders\toolbox;
+use mod_collaborativefolders\local\clients\system_folder_access;
 use stdClass;
 
 /**
@@ -161,16 +163,22 @@ class renderer extends plugin_renderer_base {
 
     /**
      * Render information about a folder that had been shared successfully.
+     * For teachers, also shows the permission management widget (US-4): for every user that has
+     * a share of the folder, a form to change (or delete) the share's permissions.
      *
      * @param stdClass $group Group object containing ID and name
      * @param int $cmid Course module ID
      * @param string $foldername Chosen (and assumed) name of the folder
      * @param string $folderlink Link into ownCloud instance
      * @param string|null $warning (optional) warning message to display beside folder details
+     * @param bool $isteacher (optional) whether the viewing user is a teacher
+     * @param bool $systemclientcanshare (optional) whether a system client is connected
+     * @param \mod_collaborativefolders\local\clients\system_folder_access|null $systemclient (optional) system client
      * @return bool|string rendered template.
      * @throws moodle_exception
      */
-    public function output_shared_folder($group, $cmid, $foldername, $folderlink, $warning = null) {
+    public function output_shared_folder($group, $cmid, $foldername, $folderlink, $warning = null, bool $isteacher = false,
+            bool $systemclientcanshare = false, ?system_folder_access $systemclient = null) {
         $solveproblemsurl = new \moodle_url('/mod/collaborativefolders/resetshare.php', [
                 'id' => $cmid,
                 'groupid' => $group->id,
@@ -199,6 +207,75 @@ class renderer extends plugin_renderer_base {
         $groupfolderinfo->warning = $warning;
         $groupfolderinfo->servicename = get_config('collaborativefolders', 'servicename');
 
+        // Permission management widget for teachers (US-4).
+        $groupfolderinfo->permissions = $this->output_permissions_widget($group, $cmid, $isteacher, $systemclientcanshare, $systemclient);
+
         return $this->render_from_template('mod_collaborativefolders/groupfolderinfo', $groupfolderinfo);
+    }
+
+    /**
+     * Render the permission management widget (US-4): for each user with a share of the folder,
+     * a form to change the share's permissions (read-only, read/write, or delete).
+     * Returns an empty string for non-teachers or if no system client is available.
+     *
+     * @param stdClass $group Group object containing ID and name
+     * @param int $cmid Course module ID
+     * @param bool $isteacher whether the viewing user is a teacher
+     * @param bool $systemclientcanshare whether a system client is connected
+     * @param system_folder_access|null $systemclient system client
+     * @return string Rendered widget (or empty string)
+     */
+    private function output_permissions_widget($group, int $cmid, bool $isteacher, bool $systemclientcanshare, ?system_folder_access $systemclient): string {
+        global $DB;
+
+        if (!$isteacher || !$systemclientcanshare || $systemclient === null) {
+            return '';
+        }
+
+        // List all user shares of the folder (from the local link records).
+        $records = $DB->get_records('collaborativefolders_link', ['cmid' => $cmid, 'groupid' => $group->id], '', 'id, owncloudusername, link, permissions');
+        $entries = [];
+        foreach ($records as $record) {
+            if (empty($record->owncloudusername)) {
+                continue;
+            }
+            // Read the current permissions live from the share (falls back to the stored value).
+            $share = $systemclient->get_existing_share($this->get_share_path($cmid, $group->id), (string)$record->owncloudusername);
+            $permissions = $share !== null ? (int)$share->permissions
+                : (array_key_exists('permissions', (array)$record) ? (int)$record->permissions
+                    : \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_ALL);
+            $entries[] = [
+                'username' => (string)$record->owncloudusername,
+                'foldername' => (string)$record->link,
+                'permissions' => $permissions,
+                'form' => $this->render(new permissions_form(null, [
+                    'cmid' => $cmid,
+                    'groupid' => $group->id,
+                    'username' => (string)$record->owncloudusername,
+                ])),
+            ];
+        }
+        if (!$entries) {
+            return '';
+        }
+
+        $templatecontext = [
+            'entries' => $entries,
+        ];
+        return $this->render_from_template('mod_collaborativefolders/permissions', $templatecontext);
+    }
+
+    /**
+     * Compute the system-side path of the (group) folder of a course module.
+     * @param int $cmid Course module ID
+     * @param int $groupid Group ID (0 = course folder)
+     * @return string
+     */
+    private function get_share_path(int $cmid, int $groupid): string {
+        $sharepath = toolbox::get_base_path($cmid);
+        if ($groupid !== 0) {
+            $sharepath .= '/' . toolbox::get_group_folder($groupid);
+        }
+        return $sharepath;
     }
 }

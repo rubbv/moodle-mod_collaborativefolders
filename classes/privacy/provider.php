@@ -44,6 +44,7 @@ class provider implements
                 'groupid' => 'privacy:metadata:collaborativefolders_link:groupid',
                 'link' => 'privacy:metadata:collaborativefolders_link:link',
                 'owncloudusername' => 'privacy:metadata:collaborativefolders_link:owncloudusername',
+                'permissions' => 'privacy:metadata:collaborativefolders_link:permissions',
             ],
             'privacy:metadata:collaborativefolders_link'
         );
@@ -77,7 +78,7 @@ class provider implements
         [$contextsql, $contextparams] = $DB->get_in_or_equal($contextlist->get_contextids(), SQL_PARAMS_NAMED);
 
         $sql = "
-            SELECT cm.id AS cmid, cl.groupid, cl.link, cl.owncloudusername
+            SELECT cm.id AS cmid, cl.groupid, cl.link, cl.owncloudusername, cl.permissions
               FROM {context} ctx
               JOIN {course_modules} cm ON cm.id = ctx.instanceid
               JOIN {modules} m ON m.id = cm.module AND m.name = 'collaborativefolders'
@@ -106,6 +107,7 @@ class provider implements
                 'groupid' => $link->groupid,
                 'link' => $link->link,
                 'owncloudusername' => $link->owncloudusername,
+                'permissions' => $link->permissions,
             ];
         }
         $links->close();
