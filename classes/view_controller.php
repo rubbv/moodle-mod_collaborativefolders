@@ -136,7 +136,8 @@ class view_controller {
                     $renderer,
                     $isteacher,
                     $systemclient !== null,
-                    $userclient
+                    $userclient,
+                    $systemclient
                 );
         }
 
@@ -185,6 +186,7 @@ class view_controller {
      * @param bool $isteacher true if the viewing user is a teacher
      * @param bool $systemclientcanshare true if there is a connected system account that could create a share
      * @param user_folder_access $userclient connected client for the current user.
+     * @param system_folder_access|null $systemclient connected system client (for the US-4 permissions widget)
      * @return string Rendered view
      */
     private static function share_and_view_folders(
@@ -194,7 +196,8 @@ class view_controller {
         renderer $renderer,
         bool $isteacher,
         bool $systemclientcanshare,
-        user_folder_access $userclient
+        user_folder_access $userclient,
+        ?system_folder_access $systemclient = null
     ) {
         global $USER;
 
