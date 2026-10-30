@@ -270,7 +270,12 @@ class renderer extends plugin_renderer_base {
      * @return string Rendered form HTML
      */
     private function render_permissions_form_html(int $cmid, int $groupid, string $username): string {
-        $form = new permissions_form(null, [
+        $formaction = new \moodle_url('/mod/collaborativefolders/view.php', [
+            'id' => $cmid,
+            'groupid' => $groupid,
+            'username' => $username,
+        ]);
+        $form = new permissions_form($formaction, [
             'cmid' => $cmid,
             'groupid' => $groupid,
             'username' => $username,

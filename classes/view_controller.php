@@ -316,7 +316,12 @@ class view_controller {
             return;
         }
 
-        $form = new \mod_collaborativefolders\permissions_form(null, [
+        $formaction = new \moodle_url('/mod/collaborativefolders/view.php', [
+            'id' => $cm->id,
+            'groupid' => $groupid,
+            'username' => $username,
+        ]);
+        $form = new \mod_collaborativefolders\permissions_form($formaction, [
             'cmid' => $cm->id,
             'groupid' => $groupid,
             'username' => $username,

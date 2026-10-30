@@ -77,23 +77,6 @@ class permissions_form extends \moodleform {
         ];
     }
 
-    protected function get_form_attributes() {
-        return 'class="form-inline" action="' . $this->get_action_url() . '" method="post"';
-    }
-
-    /**
-     * The form posts back to the instance view with the group and user in the URL.
-     * @return string
-     */
-    private function get_action_url(): string {
-        $params = [
-            'id' => (int)$this->_customdata['cmid'],
-            'groupid' => (int)$this->_customdata['groupid'],
-            'username' => (string)$this->_customdata['username'],
-        ];
-        return (new \moodle_url('/mod/collaborativefolders/view.php', $params))->out(false);
-    }
-
     #[\Override]
     protected function get_form_identifier() {
         return 'mod_collaborativefolders_permissions_' . $this->_customdata['groupid'] . '_' . $this->_customdata['username'];
