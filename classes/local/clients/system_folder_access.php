@@ -228,10 +228,11 @@ class system_folder_access {
             throw new share_not_found_exception(get_string('share_not_found_exception', 'mod_collaborativefolders', $username));
         }
         $shareid = (int)$share->id;
-        $response = $this->ocsclient->call('update_share', [
-            'share_id' => $shareid,
-            'permissions' => $permissions,
-        ]);
+        // Use the dedicated update_share() wrapper: it sends the permissions as a raw
+        // url-encoded body with an explicit x-www-form-urlencoded content type. The core
+        // call() default (multipart/form-data with an array body) is rejected by NC 34
+        // for PUT (400: no update parameter found).
+        $response = $this->ocsclient->update_share($shareid, $permissions);
         $xml = simplexml_load_string($response);
         if ($xml === false || (string)$xml->meta->status !== 'ok') {
             throw new share_failed_exception(get_string('ocserror', 'mod_collaborativefolders'));
