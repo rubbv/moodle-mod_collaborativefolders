@@ -109,6 +109,7 @@ $string['right_issuers'] = 'The following issuers implement the required endpoin
 $string['servicename'] = 'Service display name';
 $string['share_exists_exception'] = 'The folder is already shared with you. {$a}';
 $string['share_failed_exception'] = 'Unable to share the folder with you: {$a}';
+$string['share_not_found_exception'] = 'The folder is not shared with {$a} right now.';
 $string['sharedtoowncloud'] = 'This folder has already been shared to your {$a}.';
 $string['socketerror'] = 'The WebDAV socket could not be opened.';
 $string['solveproblems'] = 'Solve problems';

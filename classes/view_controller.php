@@ -27,6 +27,7 @@ namespace mod_collaborativefolders;
 use mod_collaborativefolders\local\clients\system_folder_access;
 use mod_collaborativefolders\local\clients\user_folder_access;
 use mod_collaborativefolders\local\sharing\share_failed_exception;
+use mod_collaborativefolders\local\sharing\share_not_found_exception;
 use mod_collaborativefolders\local\sharing\share_exists_exception;
 use mod_collaborativefolders\output\statusinfo;
 use mod_collaborativefolders\output\renderer;
@@ -348,8 +349,12 @@ class view_controller {
             if ($permlevel === 0) {
                 // Delete the share entirely.
                 $systemclient->delete_share($sharepath, $username);
-            } else {
+            } else if ($systemclient->get_existing_share($sharepath, $username) !== null) {
                 $systemclient->update_share_permissions($sharepath, $username, $permlevel);
+            } else {
+                // No active share (e.g. access was removed earlier): create it fresh.
+                $chosenname = $linkrec && !empty($linkrec->link) ? (string)$linkrec->link : $username;
+                $systemclient->generate_share($sharepath, $username, $chosenname, $permlevel);
             }
         } catch (share_failed_exception $e) {
             if ($permlevel === 0) {
@@ -357,16 +362,23 @@ class view_controller {
                 redirect($nextpage, get_string('permission_change_failed', 'mod_collaborativefolders', $servicename),
                     null, \core\output\notification::NOTIFY_ERROR);
             }
-            // Fallback: the remote system refused the permission change (e.g. downgrading below the
-            // minimum). Recreate the share with the new permissions; files remain in the folder.
+            // Fallback: the remote state does not match what the operation expected (share missing
+            // or permission change refused, e.g. downgrading below the minimum). Reconcile: drop the
+            // share if it exists, then recreate it with the new permissions; files remain in the folder.
             try {
                 $chosenname = $linkrec && !empty($linkrec->link) ? (string)$linkrec->link : $username;
-                $systemclient->delete_share($sharepath, $username);
+                if ($systemclient->get_existing_share($sharepath, $username) !== null) {
+                    $systemclient->delete_share($sharepath, $username);
+                }
                 $systemclient->generate_share($sharepath, $username, $chosenname, $permlevel);
             } catch (\moodle_exception $e2) {
                 redirect($nextpage, get_string('permission_change_failed', 'mod_collaborativefolders', $servicename),
                     null, \core\output\notification::NOTIFY_ERROR);
             }
+        } catch (\moodle_exception $e) {
+            // Unexpected error (e.g. share not found for a deletion): report it, keep the old state.
+            redirect($nextpage, get_string('permission_change_failed', 'mod_collaborativefolders', $servicename),
+                null, \core\output\notification::NOTIFY_ERROR);
         }
 
         // Update the link record (permissions and share id).
