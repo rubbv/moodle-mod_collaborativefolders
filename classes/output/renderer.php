@@ -248,11 +248,7 @@ class renderer extends plugin_renderer_base {
                 'username' => (string)$record->owncloudusername,
                 'foldername' => (string)$record->link,
                 'permissions' => $permissions,
-                'form' => $this->render(new permissions_form(null, [
-                    'cmid' => $cmid,
-                    'groupid' => $group->id,
-                    'username' => (string)$record->owncloudusername,
-                ])),
+                'form' => $this->render_permissions_form_html($cmid, $group->id, (string)$record->owncloudusername),
             ];
         }
         if (!$entries) {
@@ -263,6 +259,25 @@ class renderer extends plugin_renderer_base {
             'entries' => $entries,
         ];
         return $this->render_from_template('mod_collaborativefolders/permissions', $templatecontext);
+    }
+
+    /**
+     * Render the US-4 permissions form as HTML (moodleform is not renderable; buffer its display()).
+     *
+     * @param int $cmid Course module ID
+     * @param int $groupid Group ID (0 = course folder)
+     * @param string $username Receiving user of the share
+     * @return string Rendered form HTML
+     */
+    private function render_permissions_form_html(int $cmid, int $groupid, string $username): string {
+        $form = new permissions_form(null, [
+            'cmid' => $cmid,
+            'groupid' => $groupid,
+            'username' => $username,
+        ]);
+        ob_start();
+        $form->display();
+        return (string)ob_get_clean();
     }
 
     /**
