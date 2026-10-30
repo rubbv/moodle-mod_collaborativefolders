@@ -50,11 +50,28 @@ class cf_ocs_client extends ocs_client {
             'method' => 'put',
             'args' => [
                 'share_id' => PARAM_INT,
-                'permissions' => PARAM_INT,
             ],
             'response' => 'text/xml'
         ];
         return $functions;
+    }
+
+    /**
+     * Update the permissions of an existing user share (OCS v1: PUT .../shares/{id}).
+     *
+     * The share id is part of the URL; 'permissions' is passed as raw url-encoded body.
+     *
+     * Note: the core ocs_client::call() defaults to a 'multipart/form-data' content-type
+     * header (with a url-encoded body), which NC 34 rejects for PUT (400: no update
+     * parameter found). An explicit x-www-form-urlencoded content type is required.
+     *
+     * @param int $shareId Id of the share to update.
+     * @param int $permissions New permissions bitmask (1 read, 19 read+edit, 31 all).
+     * @return string Raw OCS response.
+     */
+    public function update_share(int $shareId, int $permissions) {
+        return $this->call('update_share', ['share_id' => $shareId],
+            'permissions=' . $permissions, 'application/x-www-form-urlencoded');
     }
 
     /**
