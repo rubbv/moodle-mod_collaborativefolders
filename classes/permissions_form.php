@@ -71,14 +71,12 @@ class permissions_form extends \moodleform {
         $mform->closeHeaderBefore('permissions');
     }
 
-    #[\Override]
     public function get_mapped_button_labels() {
         return [
             'submit' => get_string('btnapplypermissions', 'mod_collaborativefolders'),
         ];
     }
 
-    #[\Override]
     protected function get_form_attributes() {
         return 'class="form-inline" action="' . $this->get_action_url() . '" method="post"';
     }
