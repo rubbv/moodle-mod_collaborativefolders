@@ -317,6 +317,7 @@ class view_controller {
             return;
         }
 
+        // Only act on an actual form submission (POST to the form action), not on a plain page view.
         $formaction = new \moodle_url('/mod/collaborativefolders/view.php', [
             'id' => $cm->id,
             'groupid' => $groupid,
@@ -327,6 +328,13 @@ class view_controller {
             'groupid' => $groupid,
             'username' => $username,
         ]);
+        if (!$form->is_submitted()) {
+            return;
+        }
+        // The form posts a hidden sesskey field (see permissions_form::definition()); verify it so
+        // the form cannot be submitted/replayed without a fresh session token.
+        confirm_sesskey();
+
         if (!($fromform = $form->get_data())) {
             return;
         }
