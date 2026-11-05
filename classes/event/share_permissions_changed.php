@@ -39,9 +39,12 @@ class share_permissions_changed extends \core\event\base {
     const PERMISSIONS_READ = 1;
 
     /**
-     * Read, write, create, delete - but no resharing.
+     * Read, write (update), create (new files), delete. No resharing.
+     * Note: NC permission bits - 1=read, 2=update, 4=create, 8=delete, 16=share.
+     * "Read and write" must include CREATE (bit 4), otherwise the recipient can only
+     * modify EXISTING files but not upload new ones (verified live on NC 34, S18).
      */
-    const PERMISSIONS_READ_WRITE = 19;
+    const PERMISSIONS_READ_WRITE = 15;
 
     /**
      * All permissions (read, write, create, delete, share).

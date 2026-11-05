@@ -108,4 +108,26 @@ class toolbox {
         $groupname .= '_id_' . $groupid;
         return urlencode(clean_param($groupname, PARAM_PATH));
     }
+
+    /**
+     * List the NC usernames of all users that already have access to a collaborative folder
+     * except one (used to build the US-3 re-share recipient list; the NC user directory is only
+     * available to (sub)administrators, so the list is built locally from the link records).
+     *
+     * @param int $cmid Course module ID.
+     * @param int $groupid Group ID (0 = course folder).
+     * @param int $excludeuserid User ID to exclude (the acting user).
+     * @return string[] NC usernames.
+     */
+    public static function get_reshare_recipients(int $cmid, int $groupid, int $excludeuserid): array {
+        global $DB;
+        $recipients = [];
+        $records = $DB->get_records('collaborativefolders_link', ['cmid' => $cmid, 'groupid' => $groupid]);
+        foreach ($records as $record) {
+            if (!empty($record->owncloudusername) && (int)$record->userid !== $excludeuserid) {
+                $recipients[] = (string)$record->owncloudusername;
+            }
+        }
+        return $recipients;
+    }
 }

@@ -33,8 +33,10 @@ use core\output\plugin_renderer_base;
 use mod_collaborativefolders\name_form;
 use mod_collaborativefolders\output\statusinfo;
 use mod_collaborativefolders\permissions_form;
+use mod_collaborativefolders\reshare_form;
 use mod_collaborativefolders\toolbox;
 use mod_collaborativefolders\local\clients\system_folder_access;
+use mod_collaborativefolders\local\clients\user_folder_access;
 use stdClass;
 
 /**
@@ -174,11 +176,12 @@ class renderer extends plugin_renderer_base {
      * @param bool $isteacher (optional) whether the viewing user is a teacher
      * @param bool $systemclientcanshare (optional) whether a system client is connected
      * @param \mod_collaborativefolders\local\clients\system_folder_access|null $systemclient (optional) system client
+     * @param \mod_collaborativefolders\local\clients\user_folder_access|null $userclient (optional) the viewer's own client
      * @return bool|string rendered template.
      * @throws moodle_exception
      */
     public function output_shared_folder($group, $cmid, $foldername, $folderlink, $warning = null, bool $isteacher = false,
-            bool $systemclientcanshare = false, ?system_folder_access $systemclient = null) {
+            bool $systemclientcanshare = false, ?system_folder_access $systemclient = null, ?user_folder_access $userclient = null) {
         $solveproblemsurl = new \moodle_url('/mod/collaborativefolders/resetshare.php', [
                 'id' => $cmid,
                 'groupid' => $group->id,
@@ -210,7 +213,107 @@ class renderer extends plugin_renderer_base {
         // Permission management widget for teachers (US-4).
         $groupfolderinfo->permissions = $this->output_permissions_widget($group, $cmid, $isteacher, $systemclientcanshare, $systemclient);
 
+        // Re-share widget for students (US-3).
+        $groupfolderinfo->reshare = $this->output_reshare_widget($group, $cmid, $isteacher, $userclient);
+
         return $this->render_from_template('mod_collaborativefolders/groupfolderinfo', $groupfolderinfo);
+    }
+
+    /**
+     * Render the US-3 re-share widget for students: the list of the user's own re-shares of
+     * their folder (each with a form to change the permissions or delete the share) and a form
+     * to add another student.
+     *
+     * Graceful degradation (all checked live against the remote system, no DB involved):
+     * # Only rendered for students (never for teachers).
+     * # Stage 1: the remote server must advertise the 'resharing' capability.
+     * # Stage 2: the user's incoming share must carry the share permission (bit 16); the
+     *   incoming share also provides the actual NC folder name used for all re-share calls.
+     * If any check fails, an empty string is returned (the widget simply is not shown).
+     *
+     * @param stdClass $group Group object containing ID and name
+     * @param int $cmid Course module ID
+     * @param bool $isteacher whether the viewing user is a teacher
+     * @param user_folder_access|null $userclient the viewer's own client
+     * @return string Rendered widget (or empty string)
+     */
+    private function output_reshare_widget($group, int $cmid, bool $isteacher, ?user_folder_access $userclient): string {
+        global $USER;
+
+        if ($isteacher || $userclient === null || !$userclient->check_login()) {
+            return '';
+        }
+
+        // Stage 1: server capability 'resharing' must be advertised.
+        if (!$userclient->resharing_supported()) {
+            return '';
+        }
+
+        // Stage 2: the user must hold the incoming share of this folder with the share permission.
+        $incoming = $userclient->get_incoming_share();
+        if ($incoming === null || !((int)$incoming->permissions & 16)) {
+            return '';
+        }
+        $folderpath = ltrim((string)$incoming->path, '/');
+
+        $reshares = [];
+        try {
+            foreach ($userclient->get_reshares($folderpath) as $share) {
+                $reshares[] = [
+                    'username' => (string)$share->share_with,
+                    'permissions' => (int)$share->permissions,
+                    'form' => $this->render_reshare_form_html($cmid, $group->id, $folderpath,
+                        's' . $share->id, (int)$share->id, (int)$share->permissions),
+                ];
+            }
+        } catch (\moodle_exception $e) {
+            // Listing failed (transient remote error): show the add form only.
+        }
+
+        // Recipients for the add form: the NC usernames of the other students that already have
+        // access to this folder (from the local link records). The NC user directory is only
+        // accessible to (sub)administrators, so a local list is the deterministic alternative.
+        $recipients = toolbox::get_reshare_recipients($cmid, $group->id, (int)$USER->id);
+
+        return $this->render_from_template('mod_collaborativefolders/reshare', [
+            'reshares' => $reshares,
+            'addform' => $this->render_reshare_form_html($cmid, $group->id, $folderpath, 'new', 0,
+                0, $recipients),
+        ]);
+    }
+
+    /**
+     * Render the US-3 re-share form as HTML (moodleform is not renderable; buffer its display()).
+     *
+     * @param int $cmid Course module ID
+     * @param int $groupid Group ID (0 = course folder)
+     * @param string $folderpath Actual NC folder name in the user's home (no leading '/')
+     * @param string $formkey Distinguishes the several forms on one page
+     * @param int $shareid 0 = new re-share, otherwise the id of the re-share to manage
+     * @param int $currentpermissions Current permissions (manage form)
+     * @param array $recipients NC usernames selectable as recipients (add form)
+     * @return string Rendered form HTML
+     */
+    private function render_reshare_form_html(int $cmid, int $groupid, string $folderpath, string $formkey,
+            int $shareid, int $currentpermissions, array $recipients = []): string {
+        $formaction = new \moodle_url('/mod/collaborativefolders/view.php', [
+            'id' => $cmid,
+            'groupid' => $groupid,
+            'formkey' => $formkey,
+            'shareid' => $shareid,
+        ]);
+        $form = new reshare_form($formaction, [
+            'cmid' => $cmid,
+            'groupid' => $groupid,
+            'folderpath' => $folderpath,
+            'formkey' => $formkey,
+            'shareid' => $shareid,
+            'currentpermissions' => $currentpermissions,
+            'recipients' => $recipients,
+        ]);
+        ob_start();
+        $form->display();
+        return (string)ob_get_clean();
     }
 
     /**

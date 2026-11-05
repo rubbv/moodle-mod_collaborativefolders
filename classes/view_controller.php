@@ -87,6 +87,11 @@ class view_controller {
             self::handle_share_permission_change($cm, $systemclient, $context);
         }
 
+        // If a re-share form is submitted, (de)create a student's re-share of their folder (US-3).
+        if ($userclient !== null) {
+            self::handle_reshare_submission($cm, $context, $isteacher, $userclient);
+        }
+
         // Start output.
         echo $OUTPUT->header();
         echo $OUTPUT->heading(get_string('activityoverview', 'mod_collaborativefolders'));
@@ -245,7 +250,8 @@ class view_controller {
                     $warning,
                     $isteacher,
                     $systemclientcanshare,
-                    $systemclient
+                    $systemclient,
+                    $userclient
                 );
             }
         }
@@ -333,7 +339,8 @@ class view_controller {
         }
         // The form posts a hidden sesskey field (see permissions_form::definition()); verify it so
         // the form cannot be submitted/replayed without a fresh session token.
-        confirm_sesskey();
+        // NOTE: require_sesskey(), not confirm_sesskey() - see the US-3 handler (5.3 returns bool).
+        require_sesskey();
 
         if (!($fromform = $form->get_data())) {
             return;
@@ -415,6 +422,170 @@ class view_controller {
                 null, \core\output\notification::NOTIFY_SUCCESS);
         }
         redirect($nextpage, get_string('permission_edit_done', 'mod_collaborativefolders', $servicename),
+            null, \core\output\notification::NOTIFY_SUCCESS);
+    }
+
+    /**
+     * Handle a re-share form submission by a student (US-3: re-share the folder the student
+     * received with another student). The form posts the course module, the group, a form key
+     * (distinguishing the several forms on one page) and - for an existing re-share - its id.
+     * Everything else (the actual NC folder name, permissions) is re-derived server-side from
+     * the live remote state, never trusted from the form.
+     *
+     * @param \cm_info $cm current coursemodule
+     * @param \context_module $context context of the current coursemodule
+     * @param bool $isteacher true if the viewing user is a teacher (re-shares are student-only)
+     * @param user_folder_access $userclient connected client of the current user
+     */
+    public static function handle_reshare_submission(
+        \cm_info $cm,
+        \context_module $context,
+        bool $isteacher,
+        user_folder_access $userclient
+    ) {
+        global $USER;
+
+        $recipient = '';
+        $permlevel = 0;
+
+        // The re-share forms are only rendered (and thus submittable) with explicit
+        // groupid/formkey params; if they are missing, nothing was submitted.
+        $groupid = optional_param('groupid', -1, PARAM_INT);
+        $formkey = optional_param('formkey', '', PARAM_ALPHANUM);
+        $shareid = optional_param('shareid', 0, PARAM_INT);
+        if ($groupid < 0 || $formkey === '' || $isteacher || !$userclient->check_login()) {
+            return;
+        }
+
+        // Only act on an actual form submission (POST to the form action), not on a plain page view.
+        $formaction = new \moodle_url('/mod/collaborativefolders/view.php', [
+            'id' => $cm->id,
+            'groupid' => $groupid,
+            'formkey' => $formkey,
+            'shareid' => $shareid,
+        ]);
+        $form = new \mod_collaborativefolders\reshare_form($formaction, [
+            'cmid' => $cm->id,
+            'groupid' => $groupid,
+            'folderpath' => '',
+            'formkey' => $formkey,
+            'shareid' => $shareid,
+            // The add form must contain the recipient select; without the list the form renders
+            // the "no recipients" variant and the posted recipient value would be dropped by
+            // QuickForm (exportValues only returns values of existing elements) -> validation fails.
+            'recipients' => \mod_collaborativefolders\toolbox::get_reshare_recipients($cm->id, $groupid, (int)$USER->id),
+        ]);
+        if (!$form->is_submitted()) {
+            return;
+        }
+        // The form posts a hidden sesskey field (see permissions_form::definition()); verify it so
+        // the form cannot be submitted/replayed without a fresh session token.
+        // NOTE: use require_sesskey(), NOT confirm_sesskey(): in Moodle 5.3 confirm_sesskey()
+        // only RETURNS true/false (verified in lib/sessionlib.php) - calling it without
+        // checking the result is a no-op. require_sesskey() throws 'invalidsesskey' (404).
+        require_sesskey();
+
+        if (!($fromform = $form->get_data())) {
+            return;
+        }
+
+        // Re-derive the actual NC folder name from the live incoming share (stage 2 of the
+        // graceful degradation). If the student has no (recognisable) incoming share, refuse
+        // gracefully instead of guessing a path.
+        $link = $userclient->get_link($cm->id, $groupid, $USER->id);
+        $nextpage = new \moodle_url('/mod/collaborativefolders/view.php#folder-' . $groupid, ['id' => $cm->id]);
+        if ($link === false || empty($link->link)) {
+            redirect($nextpage, get_string('reshare_no_access', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_ERROR);
+        }
+        $incoming = $userclient->get_incoming_share();
+        if ($incoming === null || !((int)$incoming->permissions & 16)) {
+            redirect($nextpage, get_string('reshare_no_access', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_ERROR);
+        }
+        $folderpath = ltrim((string)$incoming->path, '/');
+
+        try {
+            if ($shareid > 0) {
+                // Manage an existing re-share: it must belong to this user and this folder.
+                $isownshare = false;
+                $recipusername = '';
+                foreach ($userclient->get_reshares($folderpath) as $reshare) {
+                    if ((int)$reshare->id === $shareid) {
+                        $isownshare = true;
+                        $recipusername = (string)$reshare->share_with;
+                        break;
+                    }
+                }
+                if (!$isownshare) {
+                    redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
+                        null, \core\output\notification::NOTIFY_ERROR);
+                }
+                $permlevel = (int)$fromform->permissions;
+                if ($permlevel === \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_DELETED) {
+                    $userclient->delete_reshare($shareid);
+                } else if ($permlevel !== \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ
+                        && $permlevel !== \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ_WRITE) {
+                    redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
+                        null, \core\output\notification::NOTIFY_ERROR);
+                } else {
+                    $userclient->update_reshare_permissions($shareid, $permlevel);
+                }
+            } else {
+                // New re-share with another user.
+                $recipient = trim((string)$fromform->recipient);
+                $permlevel = (int)$fromform->permissions;
+                if ($recipient === '' || $permlevel < 1
+                        || $permlevel > \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ_WRITE) {
+                    redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
+                        null, \core\output\notification::NOTIFY_ERROR);
+                }
+                $created = $userclient->create_reshare($folderpath, $recipient, $permlevel);
+                // NC 34: if the recipient already has (direct) access to the folder, the OCS
+                // create returns status "ok" together with that EXISTING share (initiated by the
+                // system account) and does NOT create a new one - no DB entry, nothing we can
+                // manage afterwards. Detect this (the returned id is not among our own re-shares)
+                // and report it as info instead of a false success.
+                $ownids = [];
+                foreach ($userclient->get_reshares($folderpath) as $reshare) {
+                    $ownids[(int)$reshare->id] = true;
+                }
+                if (!isset($ownids[(int)$created->id])) {
+                    redirect($nextpage, get_string('reshare_already_shared', 'mod_collaborativefolders'),
+                        null, \core\output\notification::NOTIFY_INFO);
+                }
+            }
+        } catch (share_failed_exception $e) {
+            // Stage 3 of the graceful degradation: the remote system refused (e.g. no resharing
+            // permission, recipient not found, permission cap exceeded) - report cleanly, no exception.
+            redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_ERROR);
+        } catch (\moodle_exception $e) {
+            redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_ERROR);
+        }
+
+        \mod_collaborativefolders\event\share_permissions_changed::create([
+            'context' => $context,
+            'objectid' => $cm->instance,
+            'other' => [
+                'cmid' => $cm->id,
+                'groupid' => $groupid,
+                'username' => $shareid > 0 ? $recipusername : $recipient,
+                'permissions' => $permlevel,
+                'action' => $shareid > 0 ? 'reshare_update' : 'reshare_create',
+            ],
+        ])->trigger();
+
+        if ($shareid > 0) {
+            if ($permlevel === 0) {
+                redirect($nextpage, get_string('reshare_deleted_done', 'mod_collaborativefolders'),
+                    null, \core\output\notification::NOTIFY_SUCCESS);
+            }
+            redirect($nextpage, get_string('reshare_updated_done', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_SUCCESS);
+        }
+        redirect($nextpage, get_string('reshare_added_done', 'mod_collaborativefolders'),
             null, \core\output\notification::NOTIFY_SUCCESS);
     }
 

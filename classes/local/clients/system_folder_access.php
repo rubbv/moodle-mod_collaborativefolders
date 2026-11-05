@@ -214,7 +214,7 @@ class system_folder_access {
     /**
      * Change the permissions of an existing user share of a folder (US-4).
      * Permissions are the OCS bitmask: 1=read, 2=update, 4=create, 8=delete, 16=share
-     * (e.g. 31=all, 19=read/update/create/delete, 1=read-only).
+     * (e.g. 31=all, 15=read/update/create/delete, 1=read-only).
      *
      * @param string $path path of the folder as owned by the system account.
      * @param string $username Receiving user of the share.
