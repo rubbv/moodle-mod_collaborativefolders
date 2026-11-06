@@ -333,7 +333,10 @@ class view_controller {
         }
         // The form posts a hidden sesskey field (see permissions_form::definition()); verify it so
         // the form cannot be submitted/replayed without a fresh session token.
-        confirm_sesskey();
+        // NOTE: use require_sesskey(), NOT confirm_sesskey(): in Moodle 5.3 confirm_sesskey()
+        // only RETURNS true/false (verified in lib/sessionlib.php) - calling it without
+        // checking the result is a no-op. require_sesskey() throws 'invalidsesskey' (404).
+        require_sesskey();
 
         if (!($fromform = $form->get_data())) {
             return;
