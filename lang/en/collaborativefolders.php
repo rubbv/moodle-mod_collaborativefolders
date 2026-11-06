@@ -101,6 +101,7 @@ $string['reshare_permissions_label'] = 'Permissions';
 $string['reshare_recipient_label'] = 'Student';
 $string['reshare_updated_done'] = 'The other student\'s permissions for your folder were updated.';
 $string['btnaddstudent'] = 'Add student';
+$string['btnapplypermissions'] = 'Apply';
 $string['btnapplyreshare'] = 'Apply';
 $string['overview'] = 'Overview';
 $string['pluginadministration'] = 'Collaborative folder administration';
