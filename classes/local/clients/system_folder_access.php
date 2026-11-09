@@ -263,6 +263,45 @@ class system_folder_access {
     }
 
     /**
+     * Change the permissions of a user share by its NC share id (US-4 sync of student
+     * re-shares: the id from the re-share table addresses the exact share, unlike
+     * path+recipient matching which would be ambiguous when the same user also holds a
+     * direct share of the folder).
+     *
+     * @param int $shareid Id of the share to change.
+     * @param int $permissions New permissions bitmask.
+     * @throws share_failed_exception If the OCS call failed.
+     */
+    public function update_share_permissions_by_id(int $shareid, int $permissions): void {
+        // Same content-type constraint as update_share_permissions(): NC 34 rejects the
+        // multipart default for PUT.
+        $response = $this->ocsclient->update_share($shareid, $permissions);
+        $xml = simplexml_load_string($response);
+        if ($xml === false || (string)$xml->meta->status !== 'ok') {
+            throw new share_failed_exception(get_string('ocserror', 'mod_collaborativefolders'));
+        }
+    }
+
+    /**
+     * Delete a user share of a folder by its NC share id (US-4 sync of student re-shares and
+     * the US-3 heal path: the OCS response of a get_shares listing does not expose the
+     * share's initiator, so the plugin tracks its re-shares in the DB and addresses them
+     * by id). The share must be visible to the system account (owner of the folder).
+     *
+     * @param int $shareid Id of the share to delete.
+     * @throws share_failed_exception If the OCS call failed.
+     */
+    public function delete_share_by_id(int $shareid): void {
+        $response = $this->ocsclient->call('delete_share', [
+            'share_id' => $shareid,
+        ]);
+        $xml = simplexml_load_string($response);
+        if ($xml === false || (string)$xml->meta->status !== 'ok') {
+            throw new share_failed_exception(get_string('ocserror', 'mod_collaborativefolders'));
+        }
+    }
+
+    /**
      * Method for share creation in ownCloud. A folder is shared privately with a specific user.
      *
      * @param string $path path to the folder (relative to sharing private storage).

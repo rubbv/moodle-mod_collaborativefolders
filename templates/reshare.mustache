@@ -22,6 +22,9 @@
     and a form to add another student.
 
     Context variables required for this template:
+    * canreshare - whether the user may create/change re-shares (false = manage mode,
+      existing re-shares can only be removed - e.g. after the teacher downgraded the user
+      to read-only)
     * reshares - list of objects:
         * username - NC/SciEbo username the folder is re-shared with
         * permissions - current permissions (1 read, 15 read+write)
@@ -30,6 +33,9 @@
 }}
 <div class="collaborativefolders-reshare">
     <h4>{{#str}}reshare_header, mod_collaborativefolders{{/str}}</h4>
+    {{^canreshare}}
+        <p class="alert alert-info">{{#str}}reshare_manage_only, mod_collaborativefolders{{/str}}</p>
+    {{/canreshare}}
     {{#reshares}}
         <table class="generaltable fullwidth">
             <thead>

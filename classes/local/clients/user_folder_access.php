@@ -271,6 +271,18 @@ class user_folder_access {
     }
 
     /**
+     * Delete the re-share (or any user share) with the given id using the current user's
+     * own access token (US-3 heal path: NC does not cascade the removal of a user's parent
+     * share to their re-shares, so an orphaned re-share must be dropped by its initiator).
+     *
+     * @param int $shareid Id of the share to delete.
+     * @throws share_failed_exception
+     */
+    public function delete_share_by_id(int $shareid): void {
+        $this->ocs_call_xml('delete_share', ['share_id' => $shareid]);
+    }
+
+    /**
      * Get a cached user authenticated oauth client.
      * @param \moodle_url $oauthloginreturnurl URL that will be redirected to after the login callback has succeeded.
      * @return \core\oauth2\client

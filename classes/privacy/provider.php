@@ -48,6 +48,18 @@ class provider implements
             ],
             'privacy:metadata:collaborativefolders_link'
         );
+        $collection->add_database_table(
+            'collaborativefolders_reshare',
+            [
+                'userid' => 'privacy:metadata:collaborativefolders_reshare:userid',
+                'cmid' => 'privacy:metadata:collaborativefolders_reshare:cmid',
+                'groupid' => 'privacy:metadata:collaborativefolders_reshare:groupid',
+                'recipient' => 'privacy:metadata:collaborativefolders_reshare:recipient',
+                'shareid' => 'privacy:metadata:collaborativefolders_reshare:shareid',
+                'permissions' => 'privacy:metadata:collaborativefolders_reshare:permissions',
+            ],
+            'privacy:metadata:collaborativefolders_reshare'
+        );
         return $collection;
     }
 
@@ -127,8 +139,16 @@ class provider implements
         $context = \context_module::instance($cmid);
         $contextdata = helper::get_context_data($context, $user);
 
+        // The user's own re-shares (US-3 tracking) belong to the same export.
+        global $DB;
+        $reshares = $DB->get_records('collaborativefolders_reshare', ['cmid' => $cmid, 'userid' => $user->id],
+            'groupid ASC');
+
         // Merge with checklist data and write it.
-        $contextdata = (object)array_merge((array)$contextdata, ['links' => $links]);
+        $contextdata = (object)array_merge((array)$contextdata, [
+            'links' => $links,
+            'reshares' => $reshares,
+        ]);
         writer::with_context($context)->export_data([], $contextdata);
 
         // Write generic module intro files.
@@ -152,6 +172,11 @@ class provider implements
             'cmid = :cmid',
             ['cmid' => $cm->id]
         );
+        $DB->delete_records_select(
+            'collaborativefolders_reshare',
+            'cmid = :cmid',
+            ['cmid' => $cm->id]
+        );
     }
 
     #[\Override]
@@ -171,6 +196,11 @@ class provider implements
             }
             $DB->delete_records_select(
                 'collaborativefolders_link',
+                'cmid = :cmid AND userid = :userid',
+                ['cmid' => $cm->id, 'userid' => $userid]
+            );
+            $DB->delete_records_select(
+                'collaborativefolders_reshare',
                 'cmid = :cmid AND userid = :userid',
                 ['cmid' => $cm->id, 'userid' => $userid]
             );

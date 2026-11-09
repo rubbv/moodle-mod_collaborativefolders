@@ -61,17 +61,29 @@ class reshare_form extends \moodleform {
 
         if ($shareid > 0) {
             // Existing re-share: manage it (change permissions or delete).
-            $options = [
-                \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ_WRITE =>
-                    get_string('permissions_readwrite', 'mod_collaborativefolders'),
-                \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ =>
-                    get_string('permissions_readonly', 'mod_collaborativefolders'),
-                \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_DELETED =>
-                    get_string('permissions_deleted', 'mod_collaborativefolders'),
-            ];
+            $canreshare = $this->_customdata['canreshare'] ?? true;
+            if ($canreshare) {
+                $options = [
+                    \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ_WRITE =>
+                        get_string('permissions_readwrite', 'mod_collaborativefolders'),
+                    \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ =>
+                        get_string('permissions_readonly', 'mod_collaborativefolders'),
+                    \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_DELETED =>
+                        get_string('permissions_deleted', 'mod_collaborativefolders'),
+                ];
+            } else {
+                // Manage mode (the user no longer holds the share permission): only the
+                // deletion of the re-share is offered - NC would refuse permission changes
+                // and new re-shares with 403 anyway (the teacher controls the level).
+                $options = [
+                    \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_DELETED =>
+                        get_string('permissions_deleted', 'mod_collaborativefolders'),
+                ];
+            }
             $mform->addElement('select', 'permissions',
                 get_string('reshare_permissions_label', 'mod_collaborativefolders'), $options);
-            $mform->setDefault('permissions', $currentpermissions);
+            $mform->setDefault('permissions', $canreshare ? $currentpermissions
+                : \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_DELETED);
             $mform->setType('permissions', PARAM_INT);
             $mform->addElement('submit', 'enter', get_string('btnapplyreshare', 'mod_collaborativefolders'));
             $mform->closeHeaderBefore('permissions');

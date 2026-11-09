@@ -227,9 +227,11 @@ class renderer extends plugin_renderer_base {
      * Graceful degradation (all checked live against the remote system, no DB involved):
      * # Only rendered for students (never for teachers).
      * # Stage 1: the remote server must advertise the 'resharing' capability.
-     * # Stage 2: the user's incoming share must carry the share permission (bit 16); the
-     *   incoming share also provides the actual NC folder name used for all re-share calls.
-     * If any check fails, an empty string is returned (the widget simply is not shown).
+     * # Stage 2: the user's incoming share must exist (the widget renders in MANAGE MODE if
+     *   the share lacks the share permission bit - e.g. after the teacher downgraded the
+     *   user to read-only: the user can then still REMOVE their re-shares, but not add new
+     *   ones or change their permissions - which NC would refuse anyway with 403).
+     * If a check fails, an empty string is returned (the widget simply is not shown).
      *
      * @param stdClass $group Group object containing ID and name
      * @param int $cmid Course module ID
@@ -249,11 +251,15 @@ class renderer extends plugin_renderer_base {
             return '';
         }
 
-        // Stage 2: the user must hold the incoming share of this folder with the share permission.
+        // Stage 2: the user must hold the incoming share of this folder. The incoming share
+        // also provides the actual NC folder name used for all re-share calls. Without the
+        // share permission (bit 16) the widget renders in manage mode: existing re-shares can
+        // be listed and REMOVED, but no new re-share can be created (NC refuses with 403).
         $incoming = $userclient->get_incoming_share();
-        if ($incoming === null || !((int)$incoming->permissions & 16)) {
+        if ($incoming === null) {
             return '';
         }
+        $canreshare = !!(((int)$incoming->permissions & 16) === 16);
         $folderpath = ltrim((string)$incoming->path, '/');
 
         $reshares = [];
@@ -262,8 +268,9 @@ class renderer extends plugin_renderer_base {
                 $reshares[] = [
                     'username' => (string)$share->share_with,
                     'permissions' => (int)$share->permissions,
+                    'manage' => $canreshare,
                     'form' => $this->render_reshare_form_html($cmid, $group->id, $folderpath,
-                        's' . $share->id, (int)$share->id, (int)$share->permissions),
+                        's' . $share->id, (int)$share->id, (int)$share->permissions, [], $canreshare),
                 ];
             }
         } catch (\moodle_exception $e) {
@@ -273,12 +280,15 @@ class renderer extends plugin_renderer_base {
         // Recipients for the add form: the NC usernames of the other students that already have
         // access to this folder (from the local link records). The NC user directory is only
         // accessible to (sub)administrators, so a local list is the deterministic alternative.
-        $recipients = toolbox::get_reshare_recipients($cmid, $group->id, (int)$USER->id);
+        $recipients = $canreshare
+            ? toolbox::get_reshare_recipients($cmid, $group->id, (int)$USER->id)
+            : [];
 
         return $this->render_from_template('mod_collaborativefolders/reshare', [
+            'canreshare' => $canreshare,
             'reshares' => $reshares,
-            'addform' => $this->render_reshare_form_html($cmid, $group->id, $folderpath, 'new', 0,
-                0, $recipients),
+            'addform' => $canreshare ? $this->render_reshare_form_html($cmid, $group->id, $folderpath, 'new', 0,
+                0, $recipients) : '',
         ]);
     }
 
@@ -292,10 +302,11 @@ class renderer extends plugin_renderer_base {
      * @param int $shareid 0 = new re-share, otherwise the id of the re-share to manage
      * @param int $currentpermissions Current permissions (manage form)
      * @param array $recipients NC usernames selectable as recipients (add form)
+     * @param bool $canreshare Whether the user may (re)create/change re-shares (manage form: false = delete only)
      * @return string Rendered form HTML
      */
     private function render_reshare_form_html(int $cmid, int $groupid, string $folderpath, string $formkey,
-            int $shareid, int $currentpermissions, array $recipients = []): string {
+            int $shareid, int $currentpermissions, array $recipients = [], bool $canreshare = true): string {
         $formaction = new \moodle_url('/mod/collaborativefolders/view.php', [
             'id' => $cmid,
             'groupid' => $groupid,
@@ -310,6 +321,7 @@ class renderer extends plugin_renderer_base {
             'shareid' => $shareid,
             'currentpermissions' => $currentpermissions,
             'recipients' => $recipients,
+            'canreshare' => $canreshare,
         ]);
         ob_start();
         $form->display();
