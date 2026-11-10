@@ -72,5 +72,28 @@ function xmldb_collaborativefolders_upgrade($oldversion = 0) {
         upgrade_mod_savepoint(true, 2026102500, 'collaborativefolders');
     }
 
+    if ($oldversion < 2026110900) {
+        // US-3/US-4: track student re-shares so they can be maintained when the student's
+        // own access changes (NC keeps orphan re-shares after the parent share is removed).
+        $table = new xmldb_table('collaborativefolders_reshare');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('cmid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('groupid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('recipient', XMLDB_TYPE_CHAR, '254', null, null, null, null);
+        $table->add_field('shareid', XMLDB_TYPE_INTEGER, '10', null, null, null, null);
+        $table->add_field('permissions', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '15');
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_index('usercmgroup', XMLDB_INDEX_NOTUNIQUE, ['userid', 'cmid', 'groupid']);
+
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+
+        // Collaborativefolders savepoint reached.
+        upgrade_mod_savepoint(true, 2026110900, 'collaborativefolders');
+    }
+
     return true;
 }

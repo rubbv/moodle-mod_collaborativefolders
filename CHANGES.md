@@ -1,6 +1,30 @@
 CHANGELOG
 =========
 
+v5.3-r3 (2026-11-09)
+------------------
+* US-3: Students can re-share their collaborative folder with other students of the same
+  group (widget on the activity page, permissions limited to read-only / read+edit). The
+  server capability `resharing` is checked live (no widget on servers without it).
+* New database table `collaborativefolders_reshare` tracks the student re-shares (NC does
+  not expose the initiator of a share via OCS). Used to keep re-shares consistent:
+  * US-4: when a teacher changes or removes a student's access, the student's re-shares are
+    synced via the system account - removed on a full removal; when the student no longer
+    holds the share permission (NC does not cascade such changes), re-shares that grant more
+    rights than the student keeps are deleted (NC does not allow the folder owner to update
+    another user's re-share via OCS, and the student cannot re-share at all below the share
+    permission, so deletion is the only consistent state).
+  * US-3 heal path: when the OCS create of a re-share returns an existing share that is not
+    one of the user's own re-shares, a stale orphan (a re-share NC kept after the user's
+    access was removed and re-granted) is recognised, deleted by the system account and the
+    re-share is recreated (previously: dead end "already shared").
+* The re-share widget degrades to manage mode when the student no longer holds the share
+  permission (e.g. downgraded to read-only by the teacher): existing re-shares remain
+  visible and can be removed, new re-shares and permission changes are hidden.
+* The re-share delete action is now logged as `reshare_delete` (was `reshare_update` with
+  permission 0), consistent with the US-4 action naming.
+* Privacy: the re-share table is included in metadata, export and deletion.
+
 v5.3-r2 (2026-10-25)
 ------------------
 * US-4: Teachers can now manage the access rights of user shares: a new permissions widget

@@ -45,6 +45,10 @@ class cf_ocs_client extends ocs_client {
      */
     public function get_api_functions() {
         $functions = parent::get_api_functions();
+        // The core get_shares only knows 'path'/'reshares'/'subfiles'. Add 'shared_with_me',
+        // which is needed to list the shares the current user RECEIVED (the incoming share of
+        // the collaborative folder) - used by US-3 to resolve the actual NC folder name.
+        $functions['get_shares']['args']['shared_with_me'] = PARAM_RAW;
         $functions['update_share'] = [
             'endpoint' => $this->build_share_url(),
             'method' => 'put',
@@ -66,7 +70,7 @@ class cf_ocs_client extends ocs_client {
      * parameter found). An explicit x-www-form-urlencoded content type is required.
      *
      * @param int $shareId Id of the share to update.
-     * @param int $permissions New permissions bitmask (1 read, 19 read+edit, 31 all).
+     * @param int $permissions New permissions bitmask (1 read, 15 read+write, 31 all).
      * @return string Raw OCS response.
      */
     public function update_share(int $shareId, int $permissions) {

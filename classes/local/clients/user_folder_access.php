@@ -29,6 +29,8 @@ defined('MOODLE_INTERNAL') || die();
 require_once($CFG->libdir . '/webdavlib.php');
 use mod_collaborativefolders\configuration_exception;
 use mod_collaborativefolders\issuer_management;
+use mod_collaborativefolders\local\sharing\share_failed_exception;
+use repository_nextcloud\ocs_client;
 
 /**
  * ownCloud client wrapper, intended for operations on a user's private storage.
@@ -76,6 +78,12 @@ class user_folder_access {
     private $issuer;
 
     /**
+     * OCS client for the user account (US-3 re-shares).
+     * @var \mod_collaborativefolders\local\clients\cf_ocs_client
+     */
+    private $ocsclient = null;
+
+    /**
      * Construct the wrapper and initialise the user WebDAV client.
      * @param \moodle_url $oauthloginreturnurl URL that will be redirected to after the login callback has succeeded.
      * @throws configuration_exception If essential data is missing.
@@ -101,6 +109,177 @@ class user_folder_access {
         if (!$this->userclient) {
             throw new configuration_exception(get_string('incompletedata', 'mod_collaborativefolders'));
         }
+
+        $this->ocsclient = new cf_ocs_client($this->userclient);
+    }
+
+    /**
+     * Perform an OCS call and parse the XML response; throw on any non-ok status.
+     * @param string $functionname Name of a function known to the OCS client.
+     * @param array $functionargs Request parameters.
+     * @return \SimpleXMLElement Parsed OCS response.
+     * @throws share_failed_exception If the call failed or the response could not be parsed.
+     */
+    private function ocs_call_xml(string $functionname, array $functionargs): \SimpleXMLElement {
+        $response = $this->ocsclient->call($functionname, $functionargs);
+        $xml = simplexml_load_string($response);
+        if ($xml === false || (string)$xml->meta->status !== 'ok') {
+            throw new share_failed_exception(get_string('ocserror', 'mod_collaborativefolders'));
+        }
+        return $xml;
+    }
+
+    /**
+     * Stage 1 of the US-3 graceful degradation: check whether the remote server advertises
+     * the resharing capability (files_sharing.resharing = 1).
+     * @return bool true if re-sharing is supported on the server at all.
+     */
+    public function resharing_supported(): bool {
+        try {
+            // The core client's share functions do not cover capabilities, so hit the v2 endpoint
+            // directly with the same authentication.
+            $xml = $this->user_ocs_get_xml('/ocs/v2.php/cloud/capabilities?format=xml');
+        } catch (\moodle_exception $e) {
+            return false;
+        }
+        if ($xml === false) {
+            return false;
+        }
+        $resharing = $xml->data->capabilities->files_sharing->resharing;
+        return $resharing !== null && (string)$resharing === '1';
+    }
+
+    /**
+     * Perform a GET request against the OCS v2 API of the remote system using the user's
+     * access token (the oauth2 client is a curl subclass; is_logged_in() attaches the Bearer header).
+     * @param string $pathandquery Path and query string relative to the issuer base URL (e.g. '/ocs/v2.php/cloud/users?search=x&format=xml').
+     * @return \SimpleXMLElement|null Parsed response (or null on request/parsing failure).
+     */
+    private function user_ocs_get_xml(string $pathandquery): ?\SimpleXMLElement {
+        if (!$this->userclient->is_logged_in()) {
+            return null;
+        }
+        $baseurl = rtrim($this->issuer->get('baseurl'), '/');
+        $response = $this->userclient->get($baseurl . $pathandquery);
+        if (empty($response) || $this->userclient->errno !== 0) {
+            return null;
+        }
+        return simplexml_load_string($response) ?: null;
+    }
+
+    /**
+     * Get the incoming share (from the system account) of the current user's collaborative folder.
+     * The share's 'path' element is the NC folder name RELATIVE TO THE USER'S HOME and is the
+     * exact value that must be used as the OCS 'path' parameter for re-shares (a leading '/'
+     * results in 404, verified on NC 34). The query is run WITHOUT a path filter, because the
+     * user-chosen Moodle-side folder name may differ from the actual NC name (S13 discrepancy)
+     * and a wrong 'path' yields a 404 instead of a result.
+     *
+     * @return \SimpleXMLElement|null The incoming share element (or null if none found - stage 2 check fails).
+     */
+    public function get_incoming_share(): ?\SimpleXMLElement {
+        try {
+            // 'shared_with_me' must be true - it lists the shares the CURRENT user received, i.e.
+            // the incoming share of the collaborative folder created by the system account.
+            // (Verified on NC 34: 'reshares=true' is unreliable for this - it can also return
+            // OTHER users' shares, 'reshares=false' returns none at all.)
+            $xml = $this->ocs_call_xml('get_shares', [
+                'shared_with_me' => 'true',
+            ]);
+        } catch (share_failed_exception $e) {
+            // No such folder or remote error: treat as "no incoming share found"
+            // (stage 2 check fails, widget stays hidden).
+            return null;
+        }
+        $username = $this->get_username();
+        $candidates = [];
+        foreach ($xml->data->element as $share) {
+            if ((string)$share->share_type !== '0' || (string)$share->item_type !== 'folder') {
+                continue;
+            }
+            // Prefer shares addressed to the current user.
+            if ((string)$share->share_with === $username) {
+                return $share;
+            }
+            $candidates[] = $share;
+        }
+        // Fallback: exactly one incoming folder share (some setups omit 'share_with').
+        return count($candidates) === 1 ? $candidates[0] : null;
+    }
+
+    /**
+     * List the current user's own re-shares of a folder (US-3 widget data).
+     * @param string $folderpath Actual NC folder name in the user's home (from the incoming share's path).
+     * @return \SimpleXMLElement[] List of share elements (id, share_with, permissions, ...).
+     * @throws share_failed_exception
+     */
+    public function get_reshares(string $folderpath): array {
+        $xml = $this->ocs_call_xml('get_shares', [
+            'path' => $folderpath,
+            'reshares' => false,
+            'subfiles' => false,
+        ]);
+        $shares = [];
+        // Verified on NC 34: 'reshares=false' + 'path' lists exactly the shares INITIATED by the
+        // current user for that path - i.e. the own re-shares (the incoming share is not included).
+        foreach ($xml->data->element as $share) {
+            if ((string)$share->share_type === '0') {
+                $shares[] = $share;
+            }
+        }
+        return $shares;
+    }
+
+    /**
+     * Create a re-share of a folder with another user (US-3).
+     * NC enforces: the caller must hold the share permission (bit 16) on the folder and may not
+     * grant more permissions than they hold themselves; both produce 403 (handled upstream).
+     *
+     * @param string $folderpath Actual NC folder name in the user's home (no leading '/').
+     * @param string $username Receiving user's NC username.
+     * @param int $permissions Permissions bitmask (1 read-only, 15 read+write+create+delete).
+     * @return \SimpleXMLElement The created share element.
+     * @throws share_failed_exception If the OCS call failed (incl. 403 'not allowed to reshare').
+     */
+    public function create_reshare(string $folderpath, string $username, int $permissions): \SimpleXMLElement {
+        $xml = $this->ocs_call_xml('create_share', [
+            'path' => $folderpath,
+            'shareType' => ocs_client::SHARE_TYPE_USER,
+            'shareWith' => $username,
+            'permissions' => $permissions,
+        ]);
+        return $xml->data;
+    }
+
+    /**
+     * Change the permissions of an existing re-share (US-3, uses the US-4 PUT mechanism).
+     * @param int $shareid Id of the re-share.
+     * @param int $permissions New permissions bitmask.
+     * @throws share_failed_exception
+     */
+    public function update_reshare_permissions(int $shareid, int $permissions): void {
+        $this->ocsclient->update_share($shareid, $permissions);
+    }
+
+    /**
+     * Delete an existing re-share.
+     * @param int $shareid Id of the re-share.
+     * @throws share_failed_exception
+     */
+    public function delete_reshare(int $shareid): void {
+        $this->ocs_call_xml('delete_share', ['share_id' => $shareid]);
+    }
+
+    /**
+     * Delete the re-share (or any user share) with the given id using the current user's
+     * own access token (US-3 heal path: NC does not cascade the removal of a user's parent
+     * share to their re-shares, so an orphaned re-share must be dropped by its initiator).
+     *
+     * @param int $shareid Id of the share to delete.
+     * @throws share_failed_exception
+     */
+    public function delete_share_by_id(int $shareid): void {
+        $this->ocs_call_xml('delete_share', ['share_id' => $shareid]);
     }
 
     /**
