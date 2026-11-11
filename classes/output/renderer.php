@@ -30,6 +30,7 @@ use core\output\html_writer;
 use core\output\notification;
 use core\output\pix_icon;
 use core\output\plugin_renderer_base;
+use mod_collaborativefolders\fileshare_form;
 use mod_collaborativefolders\name_form;
 use mod_collaborativefolders\output\statusinfo;
 use mod_collaborativefolders\permissions_form;
@@ -212,6 +213,10 @@ class renderer extends plugin_renderer_base {
 
         // Permission management widget for teachers (US-4).
         $groupfolderinfo->permissions = $this->output_permissions_widget($group, $cmid, $isteacher, $systemclientcanshare, $systemclient);
+
+        // File-granularity widget for teachers (US-4, file granularity): grant/change/remove
+        // single file or sub-folder shares per student.
+        $groupfolderinfo->fileshare = $this->output_fileshare_widget($group, $cmid, $isteacher, $systemclientcanshare);
 
         // Re-share widget for students (US-3).
         $groupfolderinfo->reshare = $this->output_reshare_widget($group, $cmid, $isteacher, $userclient);
@@ -398,6 +403,163 @@ class renderer extends plugin_renderer_base {
         ob_start();
         $form->display();
         return (string)ob_get_clean();
+    }
+
+    /**
+     * Render the US-4 file-granularity widget for teachers: per student, the list of
+     * existing file shares (with per-share update/remove forms) and a form with the folder
+     * tree picker to create new file/sub-folder shares (multi-select, per-path permission).
+     * Returns an empty string for non-teachers or if no system client is available.
+     *
+     * @param stdClass $group Group object containing ID and name
+     * @param int $cmid Course module ID
+     * @param bool $isteacher whether the viewing user is a teacher
+     * @param bool $systemclientcanshare whether a system client is connected
+     * @return string Rendered widget (or empty string)
+     */
+    private function output_fileshare_widget($group, int $cmid, bool $isteacher, bool $systemclientcanshare): string {
+        global $DB;
+
+        if (!$isteacher || !$systemclientcanshare) {
+            return '';
+        }
+
+        // The widget is shown per student that has a link record (a share of the folder).
+        $records = $DB->get_records('collaborativefolders_link', ['cmid' => $cmid, 'groupid' => $group->id],
+            '', 'id, owncloudusername, link');
+        $entries = [];
+        foreach ($records as $record) {
+            if (empty($record->owncloudusername)) {
+                continue;
+            }
+            $username = (string)$record->owncloudusername;
+
+            // Existing file shares of this student for this (group) folder.
+            $fileshares = $DB->get_records('collaborativefolders_fileshare',
+                ['cmid' => $cmid, 'groupid' => $group->id, 'userid' => (int)$record->userid], 'timecreated ASC',
+                'id, path, permissions, shareid');
+            $shares = [];
+            foreach ($fileshares as $fs) {
+                $shares[] = [
+                    'id' => (int)$fs->id,
+                    'path' => (string)$fs->path,
+                    'permissions' => (int)$fs->permissions,
+                    'update' => $this->render_fileshare_manage_form_html($cmid, $group->id, $username, (int)$fs->id,
+                        (int)$fs->permissions),
+                    'remove' => $this->render_fileshare_remove_form_html($cmid, $group->id, $username, (int)$fs->id),
+                ];
+            }
+
+            $entries[] = [
+                'username' => $username,
+                'shares' => $shares,
+                'addform' => $this->render_fileshare_form_html($cmid, $group->id, $username),
+            ];
+        }
+        if (!$entries) {
+            return '';
+        }
+
+        return $this->render_from_template('mod_collaborativefolders/fileshare', [
+            'entries' => $entries,
+        ]);
+    }
+
+    /**
+     * Render the US-4 file-share add form (tree picker) as HTML.
+     *
+     * @param int $cmid Course module ID
+     * @param int $groupid Group ID (0 = course folder)
+     * @param string $username Recipient's NC username
+     * @return string Rendered form HTML
+     */
+    private function render_fileshare_form_html(int $cmid, int $groupid, string $username): string {
+        $formaction = new \moodle_url('/mod/collaborativefolders/fileshare.php', [
+            'id' => $cmid,
+            'groupid' => $groupid,
+        ]);
+        $form = new fileshare_form($formaction, [
+            'cmid' => $cmid,
+            'groupid' => $groupid,
+            'username' => $username,
+        ]);
+        ob_start();
+        $form->display();
+        return (string)ob_get_clean();
+    }
+
+    /**
+     * Render a plain HTML form that changes the permissions of one tracked file share
+     * (POST to fileshare.php, action=update).
+     *
+     * @param int $cmid Course module ID
+     * @param int $groupid Group ID (0 = course folder)
+     * @param string $username Recipient's NC username
+     * @param int $rowid Id of the fileshare tracking row
+     * @param int $currentpermissions Current permissions (1 or 3)
+     * @return string Rendered form HTML
+     */
+    private function render_fileshare_manage_form_html(int $cmid, int $groupid, string $username, int $rowid,
+            int $currentpermissions): string {
+        $action = new \moodle_url('/mod/collaborativefolders/fileshare.php', [
+            'id' => $cmid,
+            'groupid' => $groupid,
+            'username' => $username,
+            'action' => 'update',
+            'shareid' => $rowid,
+        ]);
+        $formid = 'fileshare-update-' . $rowid;
+        $html = html_writer::start_tag('form', [
+            'method' => 'post',
+            'action' => $action->out(false),
+            'id' => $formid,
+            'class' => 'd-inline',
+        ]);
+        $html .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
+        $options = [
+            1 => get_string('permissions_readonly', 'mod_collaborativefolders'),
+            3 => get_string('permissions_readwrite', 'mod_collaborativefolders'),
+        ];
+        $html .= html_writer::select($options, 'perm', $currentpermissions, false, ['class' => 'custom-select custom-select-sm form-control form-control-sm']);
+        $html .= html_writer::empty_tag('input', [
+            'type' => 'submit', 'value' => get_string('btnapplypermissions', 'mod_collaborativefolders'),
+            'class' => 'btn btn-sm btn-secondary',
+        ]);
+        $html .= html_writer::end_tag('form');
+        return $html;
+    }
+
+    /**
+     * Render a plain HTML form that deletes one tracked file share (POST to fileshare.php,
+     * action=remove).
+     *
+     * @param int $cmid Course module ID
+     * @param int $groupid Group ID (0 = course folder)
+     * @param string $username Recipient's NC username
+     * @param int $rowid Id of the fileshare tracking row
+     * @return string Rendered form HTML
+     */
+    private function render_fileshare_remove_form_html(int $cmid, int $groupid, string $username, int $rowid): string {
+        $action = new \moodle_url('/mod/collaborativefolders/fileshare.php', [
+            'id' => $cmid,
+            'groupid' => $groupid,
+            'username' => $username,
+            'action' => 'remove',
+            'shareid' => $rowid,
+        ]);
+        $html = html_writer::start_tag('form', [
+            'method' => 'post',
+            'action' => $action->out(false),
+            'id' => 'fileshare-remove-' . $rowid,
+            'class' => 'd-inline',
+        ]);
+        $html .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
+        $html .= html_writer::empty_tag('input', [
+            'type' => 'submit', 'value' => get_string('fileshare_btnremove', 'mod_collaborativefolders'),
+            'class' => 'btn btn-sm btn-outline-danger',
+        ]);
+        $html .= html_writer::end_tag('form');
+        return $html;
     }
 
     /**

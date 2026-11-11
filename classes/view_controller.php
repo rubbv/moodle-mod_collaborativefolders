@@ -412,6 +412,14 @@ class view_controller {
         if ($linkrec) {
             $syncfailed = self::sync_student_reshares($cm->id, $groupid, (int)$linkrec->userid, $permlevel, $systemclient);
         }
+
+        // Keep the direct file/sub-folder shares (US-4, file granularity) consistent as well:
+        // S25 finding P3 - file shares of the owner do NOT become orphans when the folder share
+        // is removed, so the recipient would keep access to them. Removal must delete them too;
+        // a downgrade must not leave file shares that grant more than the new folder level.
+        if ($linkrec) {
+            $syncfailed += self::sync_student_fileshares($cm->id, $groupid, (int)$linkrec->userid, $permlevel, $systemclient);
+        }
         $synctext = $syncfailed > 0 ? ' ' . get_string('permission_sync_failed', 'mod_collaborativefolders') : '';
 
         $event = \mod_collaborativefolders\event\share_permissions_changed::create([
@@ -499,6 +507,82 @@ class view_controller {
                     try {
                         $systemclient->delete_share_by_id((int)$record->shareid);
                         $DB->delete_records('collaborativefolders_reshare', ['id' => $record->id]);
+                    } catch (\moodle_exception $e2) {
+                        $failed++;
+                    }
+                }
+            }
+        }
+        return $failed;
+    }
+
+    /**
+     * Sync the direct file/sub-folder shares (US-4, file granularity) of a student with the
+     * student's new folder permission level. NC keeps a student's file shares when the student's
+     * folder share is changed or removed (S25 finding P3: owner file shares never become
+     * orphans), so the plugin maintains them via the system account:
+     * - level 0 (access removed): all file shares are deleted (otherwise the student keeps
+     *   access to the individual files);
+     * - level below the share bit: file shares holding MORE permissions than the new folder
+     *   level are downgraded (PUT primary; delete as fallback, S25 design decision).
+     * Failures of single shares do not abort the main operation; they are reported (the DB
+     * records are kept so a later sync can retry).
+     *
+     * @param int $cmid Course module ID.
+     * @param int $groupid Group ID (0 = course folder).
+     * @param int $userid Moodle user id of the student whose access was changed.
+     * @param int $permlevel The student's new permissions bitmask.
+     * @param system_folder_access $systemclient Connected system client.
+     * @return int Number of file share sync operations that failed.
+     */
+    private static function sync_student_fileshares(int $cmid, int $groupid, int $userid, int $permlevel,
+            system_folder_access $systemclient): int {
+        global $DB;
+        $records = $DB->get_records('collaborativefolders_fileshare', [
+            'cmid' => $cmid,
+            'groupid' => $groupid,
+            'userid' => $userid,
+        ]);
+        if (empty($records)) {
+            return 0;
+        }
+        $failed = 0;
+        if ($permlevel === \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_DELETED) {
+            foreach ($records as $record) {
+                try {
+                    $systemclient->delete_share_by_id((int)$record->shareid);
+                    $DB->delete_records('collaborativefolders_fileshare', ['id' => $record->id]);
+                } catch (\moodle_exception $e) {
+                    // Remote failure: keep the record so the next sync can retry.
+                    $failed++;
+                }
+            }
+        } else {
+            // Downgrade file shares that grant more than the student may keep (1 = read only).
+            foreach ($records as $record) {
+                if ((int)$record->permissions <= max($permlevel, 1)) {
+                    continue;
+                }
+                try {
+                    // S25 decision: PUT is the primary path; delete + re-create is the fallback.
+                    $systemclient->update_file_share_by_id((int)$record->shareid, max($permlevel, 1));
+                    $DB->set_field('collaborativefolders_fileshare', 'permissions', max($permlevel, 1),
+                        ['id' => $record->id]);
+                } catch (\moodle_exception $e) {
+                    $sharepath = \mod_collaborativefolders\toolbox::get_base_path($cmid);
+                    if ($groupid !== 0) {
+                        $sharepath .= '/' . \mod_collaborativefolders\toolbox::get_group_folder($groupid);
+                    }
+                    $fullpath = rtrim($sharepath, '/') . '/' . ltrim((string)$record->path, '/');
+                    $username = (string)$DB->get_field('collaborativefolders_link', 'owncloudusername', [
+                        'cmid' => $cmid, 'groupid' => $groupid, 'userid' => $userid,
+                    ]);
+                    try {
+                        $systemclient->delete_share_by_id((int)$record->shareid);
+                        $share = $systemclient->generate_file_share($fullpath, $username, max($permlevel, 1));
+                        $DB->set_field('collaborativefolders_fileshare', 'shareid', (int)$share->id, ['id' => $record->id]);
+                        $DB->set_field('collaborativefolders_fileshare', 'permissions', max($permlevel, 1),
+                            ['id' => $record->id]);
                     } catch (\moodle_exception $e2) {
                         $failed++;
                     }

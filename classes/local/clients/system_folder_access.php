@@ -302,6 +302,144 @@ class system_folder_access {
     }
 
     /**
+     * Create a share of a FILE or SUBFOLDER inside the collaborative folder with a specific
+     * user (US-4, file granularity). Unlike generate_share() (which creates the folder first
+     * via WebDAV), the item must already exist.
+     *
+     * Permission bits: NC clamps file shares to max 7 (no create/delete bits), so the plugin
+     * only offers 1 (read) and 3 (read+update) for files (verified on dev NC 34.0.5, S25).
+     *
+     * @param string $path Path of the file/sub-folder as owned by the system account
+     *        (home-relative, e.g. '/ (site)/Course (id X)/mod_collaborativefolders/…').
+     * @param string $username Receiving user's NC/SciEbo username.
+     * @param int $permissions New permissions bitmask (1 or 3 for files, 15/31 for folders).
+     * @return \SimpleXMLElement The share element returned by OCS. NOTE: if the recipient
+     *        already holds access to the item, NC returns status "ok" together with the
+     *        EXISTING share (dedup) - the caller must verify via get_existing_share().
+     * @throws share_failed_exception If calling the OCS API resulted in an unknown state.
+     */
+    public function generate_file_share(string $path, string $username, int $permissions): \SimpleXMLElement {
+        $this->verify_system_access();
+
+        $params = [
+            'path' => $path,
+            'shareType' => ocs_client::SHARE_TYPE_USER,
+            'shareWith' => $username,
+            'permissions' => $permissions,
+        ];
+        $response = $this->ocsclient->call('create_share', $params);
+
+        $xml = simplexml_load_string($response);
+
+        if ($xml === false) {
+            throw new share_failed_exception(get_string('ocserror', 'mod_collaborativefolders'));
+        }
+
+        if ((string)$xml->meta->status === 'ok') {
+            return $xml->data;
+        }
+
+        if ((string)$xml->meta->statuscode === '404') {
+            // The item does not exist (e.g. renamed by the recipient in the meantime -
+            // stale view, see S25 finding P4).
+            throw new share_failed_exception(get_string('fileshare_notfound', 'mod_collaborativefolders'));
+        }
+
+        if ((string)$xml->meta->statuscode === '403') {
+            // Already shared with the specific user (dedup); require calling code to find out its state.
+            throw new share_exists_exception();
+        }
+
+        throw new share_failed_exception(get_string('ocserror', 'mod_collaborativefolders'));
+    }
+
+    /**
+     * Change the permissions of a tracked file share (US-4, file granularity) by its NC share id.
+     * S25 design decision: PUT is the primary path (verified functional on dev NC 34.0.5,
+     * incl. foreign re-shares); if NC refuses (e.g. the S22 403 situation that could not be
+     * reproduced), the caller falls back to delete + re-create.
+     *
+     * @param int $shareid Id of the share to change.
+     * @param int $permissions New permissions bitmask (1 or 3 for files).
+     * @throws share_failed_exception If the OCS call failed.
+     */
+    public function update_file_share_by_id(int $shareid, int $permissions): void {
+        $this->update_share_permissions_by_id($shareid, $permissions);
+    }
+
+    /**
+     * List the items (files and sub-folders) of the collaborative folder RECURSIVELY for the
+     * teacher's file picker (US-4, file granularity) via WebDAV PROPFIND.
+     *
+     * S25 finding P5: a recursive PROPFIND (Depth: infinity) on the dev folder with ~100 files
+     * takes ~0.5 s - acceptable. A safety cap protects against runaway listings.
+     *
+     * @param string $path Path of the folder as owned by the system account (no leading '/').
+     * @param int $maxnodes Safety cap on the number of returned nodes.
+     * @return array[] Flat list of ['name' => short name, 'path' => folder-relative path (no
+     *         leading '/', '/'-separated; append to the folder path for OCS calls), 'isdir' => bool].
+     *         Order: depth-first, folders interleaved with files.
+     * @throws \moodle_exception on connection error.
+     */
+    public function list_folder_tree(string $path, int $maxnodes = 1000): array {
+        $this->initiate_webdavclient($this->systemclient);
+        if (!$this->webdav->open()) {
+            throw new \moodle_exception(get_string('socketerror', 'mod_collaborativefolders'));
+        }
+
+        $base = rtrim($this->davbasepath, '/');
+        $root = $base . '/' . ltrim($path, '/');
+        // Folder-relative prefix to strip from the DAV-absolute paths (caller operates relative
+        // to the (group) folder, so returned paths can be appended to the folder path for OCS).
+        $rootrel = ltrim(substr($root, strlen($base) + 1), '/');
+        $result = [];
+        $count = 0;
+
+        // Iterative depth-first traversal (avoids recursion limits on deep trees).
+        $queue = [$root];
+        while ($queue !== []) {
+            $current = array_pop($queue);
+            $entries = $this->webdav->ls($current);
+            if ($entries === false || !is_array($entries)) {
+                // Listing failed (transient error or permissions): skip this subtree.
+                continue;
+            }
+            foreach ($entries as $entry) {
+                if (!isset($entry['href'])) {
+                    continue;
+                }
+                // ls() returns URL-encoded hrefs; decode them so comparisons against the
+                // (unencoded) WebDAV paths work, then re-strip the DAV base prefix.
+                $href = urldecode(rtrim((string)$entry['href'], '/'));
+                // ls() returns the requested folder itself plus its children; skip the folder.
+                if ($href === $root || $href === $current) {
+                    continue;
+                }
+                $relative = substr($href, strlen($base) + 1);
+                $relative = ltrim($relative, '/');
+                if ($rootrel !== '' && strpos($relative, $rootrel . '/') === 0) {
+                    $relative = substr($relative, strlen($rootrel) + 1);
+                }
+                if ($relative === '') {
+                    continue;
+                }
+                $isdir = !empty($entry['resourcetype']) && strpos((string)$entry['resourcetype'], 'collection') !== false;
+                $result[] = ['name' => basename($href), 'path' => $relative, 'isdir' => $isdir];
+                if ($isdir) {
+                    $queue[] = $href;
+                }
+                if (++$count >= $maxnodes) {
+                    $this->webdav->close();
+                    return $result;
+                }
+            }
+        }
+
+        $this->webdav->close();
+        return $result;
+    }
+
+    /**
      * Method for share creation in ownCloud. A folder is shared privately with a specific user.
      *
      * @param string $path path to the folder (relative to sharing private storage).

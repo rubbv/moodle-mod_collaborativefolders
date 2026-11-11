@@ -1,6 +1,25 @@
 CHANGELOG
 =========
 
+v5.3-r4 (2026-11-11)
+------------------
+* US-4 (file granularity): teachers can now grant, change and remove access to SINGLE
+  FILES AND SUB-FOLDERS of the collaborative folder (in addition to the folder-level
+  access). A new widget lists, per student, the existing file shares (with a permission
+  select and a remove action) and offers a folder tree picker (recursive WebDAV PROPFIND,
+  multi-select, per-item permission read / read+edit) to create new file shares.
+* New database table `collaborativefolders_fileshare` tracks the teacher's file/sub-folder
+  shares (NC does not expose them in a queryable way per recipient); the
+  `collaborativefolders_reshare` table gained a `path` column (NULL = the folder itself,
+  legacy rows) so the same student can hold a folder re-share and file re-shares.
+* US-4 sync extended to file shares: when a teacher removes a student's access, the
+  student's direct file shares are deleted as well (NC keeps them - they are never
+  orphans - so the student would otherwise keep access to individual files); on a
+  downgrade, file shares that grant more than the new folder level are reduced (OCS PUT
+  primary, delete + re-create fallback). Permission bits for file shares are clamped by
+  Nextcloud to max 7, so the plugin offers only read (1) and read+edit (3).
+* Privacy: the fileshare table is included in metadata, export and deletion.
+
 v5.3-r3 (2026-11-09)
 ------------------
 * US-3: Students can re-share their collaborative folder with other students of the same
