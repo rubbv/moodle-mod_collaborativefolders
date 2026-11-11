@@ -21,11 +21,14 @@ defined('MOODLE_INTERNAL') || die();
 require_once($CFG->libdir . '/formslib.php');
 
 /**
- * File-granularity widget form for US-4 (file granularity): the teacher sees the
- * folder tree (rendered by the AMD file picker) and submits the selected paths +
- * per-path permissions to fileshare.php (action=add). The per-path management
- * (update/remove) forms are plain HTML forms rendered by the renderer, not part
- * of this moodleform.
+ * Unified access form for US-4 (file granularity): in ONE form the teacher selects
+ * (a) the USERS to grant access to and (b) the ITEMS (the whole course folder and/or
+ * single files/sub-folders, each with a per-item permission level) and applies it
+ * to fileshare.php (action=add).
+ *
+ * The user checkboxes and the 'whole folder' row are plain HTML (this form is used
+ * for rendering only - fileshare.php reads the parameters directly); the file tree
+ * is populated at runtime by the AMD file picker into .collabfolders-filetree.
  *
  * @package    mod_collaborativefolders
  * @copyright  2026 Learnweb, University of Münster
@@ -34,59 +37,126 @@ require_once($CFG->libdir . '/formslib.php');
 class fileshare_form extends \moodleform {
     #[\Override]
     public function definition() {
+        global $PAGE;
+
         $mform = $this->_form;
 
         $cmid = (int)$this->_customdata['cmid'];
         $groupid = (int)$this->_customdata['groupid'];
-        $username = (string)$this->_customdata['username'];
+        /** @var string[] $users NC usernames selectable as recipients. */
+        $users = $this->_customdata['users'];
+
+        $mform->addElement('hidden', 'id', $cmid);
+        $mform->setType('id', PARAM_INT);
+        $mform->addElement('hidden', 'groupid', $groupid);
+        $mform->setType('groupid', PARAM_INT);
+        $mform->addElement('hidden', 'action', 'add');
+        $mform->setType('action', PARAM_ALPHA);
+        $mform->addElement('hidden', 'sesskey', sesskey());
+        $mform->setType('sesskey', PARAM_RAW);
+
+        // (a) User selection.
+        $html = '<fieldset class="mb-2"><legend class="h6 mb-1">'
+            . get_string('fileshare_users', 'mod_collaborativefolders') . '</legend>';
+        foreach ($users as $user) {
+            $id = 'cfuser-' . md5($user);
+            $html .= '<div class="form-check">'
+                . html_writer::empty_tag('input', [
+                    'type' => 'checkbox', 'name' => 'users[]', 'value' => $user, 'id' => $id,
+                    'class' => 'form-check-input',
+                ])
+                . html_writer::label(html_writer::escape($user), $id, false, ['class' => 'form-check-label'])
+                . '</div>';
+        }
+        $html .= '</fieldset>';
+
+        // (b) Item selection: the whole folder (fixed row, index 0) + the file tree
+        // (populated by the AMD module, starting at index 1).
+        $html .= '<fieldset class="mb-2"><legend class="h6 mb-1">'
+            . get_string('fileshare_items', 'mod_collaborativefolders') . '</legend>';
+        $html .= $this->render_item_row(0, get_string('fileshare_folderitem', 'mod_collaborativefolders'),
+            false, [1, 15, 31]);
+        $html .= '<div class="collabfolders-filetree" data-cmid="' . $cmid . '" data-groupid="' . $groupid . '"></div>';
+        $html .= '</fieldset>';
+
+        $mform->addElement('html', $html);
 
         // Load the AMD file picker; it populates the .collabfolders-filetree container.
         // The rendered <form> element carries the form identifier as both name and id.
-        global $PAGE;
         $PAGE->requires->js_call_amd('mod_collaborativefolders/filepicker', 'init', [
             'formid' => $this->_formname,
             'cmid' => $cmid,
             'groupid' => $groupid,
+            'startindex' => 1,
             'strings' => [
-                'select' => get_string('fileshare_select', 'mod_collaborativefolders'),
                 'item' => get_string('fileshare_item', 'mod_collaborativefolders'),
                 'permissions' => get_string('permissions', 'mod_collaborativefolders'),
                 'permissions_read' => get_string('permissions_readonly', 'mod_collaborativefolders'),
                 'permissions_readwrite' => get_string('permissions_readwrite', 'mod_collaborativefolders'),
+                'permissions_all' => get_string('permissions_all', 'mod_collaborativefolders'),
                 'loading' => get_string('fileshare_loading', 'mod_collaborativefolders'),
                 'error' => get_string('fileshare_load_error', 'mod_collaborativefolders'),
                 'empty' => get_string('fileshare_empty', 'mod_collaborativefolders'),
             ],
         ]);
 
-        $mform->addElement('hidden', 'id', $cmid);
-        $mform->setType('id', PARAM_INT);
-        $mform->addElement('hidden', 'groupid', $groupid);
-        $mform->setType('groupid', PARAM_INT);
-        $mform->addElement('hidden', 'username', $username);
-        $mform->setType('username', PARAM_RAW);
-        $mform->addElement('hidden', 'action', 'add');
-        $mform->setType('action', PARAM_ALPHA);
-        $mform->addElement('hidden', 'sesskey', sesskey());
-        $mform->setType('sesskey', PARAM_RAW);
-
-        // The file tree container: the AMD module populates it with checkboxes
-        // (paths[i]) and permission selects (perms[i]) at runtime.
-        $mform->addElement('html',
-            '<div class="collabfolders-filetree" data-cmid="' . $cmid . '" data-groupid="' . $groupid . '"></div>');
-
-        $mform->addElement('submit', 'enter', get_string('btnapplyfileshares', 'mod_collaborativefolders'));
+        $mform->addElement('submit', 'enter', get_string('fileshare_btnapply', 'mod_collaborativefolders'));
         $mform->closeHeaderBefore('enter');
+    }
+
+    /**
+     * Render one item row: checkbox + item name + permission select.
+     *
+     * @param int $index Row index (paths[index] / perms[index]).
+     * @param string $label Item display name.
+     * @param bool $isdir Whether the item is a folder (permission options 1/15/31 vs 1/3).
+     * @param int[] $options Permission options.
+     * @return string
+     */
+    private function render_item_row(int $index, string $label, bool $isdir, array $options): string {
+        $id = 'cfpath-' . $index;
+        $permoptions = [];
+        foreach ($options as $opt) {
+            $permoptions[$opt] = $this->permission_label($opt);
+        }
+        $select = html_writer::select($permoptions, 'perms[' . $index . ']', 1, false,
+            ['class' => 'custom-select custom-select-sm form-control form-control-sm d-inline-block']);
+        return '<div class="form-check d-flex align-items-center mb-1 gap-2">'
+            . html_writer::empty_tag('input', [
+                'type' => 'checkbox', 'name' => 'paths[]', 'value' => $isdir ? 'FOLDER' : 'ROOT',
+                'id' => $id, 'class' => 'form-check-input',
+            ])
+            . html_writer::label($label, $id, false, ['class' => 'form-check-label flex-grow-1'])
+            . $select
+            . '</div>';
+    }
+
+    /**
+     * Permission label for a bitmask (folder or file context).
+     * @param int $perm
+     * @return string
+     */
+    private function permission_label(int $perm): string {
+        switch ($perm) {
+            case 1:
+                return get_string('permissions_readonly', 'mod_collaborativefolders');
+            case 3:
+            case 15:
+                return get_string('permissions_readwrite', 'mod_collaborativefolders');
+            case 31:
+                return get_string('permissions_all', 'mod_collaborativefolders');
+        }
+        return (string)$perm;
     }
 
     public function get_mapped_button_labels() {
         return [
-            'submit' => get_string('btnapplyfileshares', 'mod_collaborativefolders'),
+            'submit' => get_string('fileshare_btnapply', 'mod_collaborativefolders'),
         ];
     }
 
     #[\Override]
     protected function get_form_identifier() {
-        return 'mod_collaborativefolders_fileshare_' . $this->_customdata['groupid'] . '_' . $this->_customdata['username'];
+        return 'mod_collaborativefolders_fileshare_' . $this->_customdata['groupid'];
     }
 }

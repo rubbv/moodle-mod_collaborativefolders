@@ -83,8 +83,6 @@ class view_controller {
             // If a folder form (that is inside $userfolders) is submitted, validate it and maybe create the share.
             // Redirects to self if something interesting has happened.
             self::handle_folder_form_submitted($userfolders, $cm, $userclient, $systemclient, $context);
-            // If a permissions form is submitted, change a user's share permissions (US-4).
-            self::handle_share_permission_change($cm, $systemclient, $context);
         }
 
         // If a re-share form is submitted, (de)create a student's re-share of their folder (US-3).
@@ -300,67 +298,36 @@ class view_controller {
     }
 
     /**
-     * Handle a share permission change submitted by a teacher (US-4: revoke the right to edit).
-     * The permissions form posts the course module, the group and the NC user to change, plus the
-     * new permission level (or 'delete' to remove the share entirely). On success the change is
-     * stored in the link record and an event is triggered.
+     * Apply a folder-level access change for one user (US-4 core logic, shared by the view.php
+     * permissions form and fileshare.php): create/update/delete the OCS folder share, update
+     * the link record, sync the student's re-shares (US-3) and file shares (file granularity)
+     * and trigger the event. Does NOT redirect - the caller decides the notification.
      *
-     * @param \cm_info $cm current coursemodule
-     * @param system_folder_access $systemclient connected system client
-     * @param \context_module $context context of the current coursemodule
+     * @param int $cmid Course module ID.
+     * @param int $groupid Group ID (0 = course folder).
+     * @param string $username NC/SciEbo username of the user.
+     * @param int $permlevel New permission level (0=delete, 1=read, 15=read/write, 31=all).
+     * @param system_folder_access $systemclient Connected system client.
+     * @param \context_module $context Context of the course module.
+     * @return array|false ['ok' => true, 'syncfailed' => int, 'synctext' => string] on success,
+     *         false if the remote system refused or an unexpected error occurred (state left
+     *         as it was).
      */
-    public static function handle_share_permission_change(
-        \cm_info $cm,
-        system_folder_access $systemclient,
-        \context_module $context
-    ) {
-        global $DB, $USER;
+    public static function apply_folder_share(int $cmid, int $groupid, string $username, int $permlevel,
+            system_folder_access $systemclient, \context_module $context) {
+        global $DB;
 
-        // The permissions form is only rendered (and thus submittable) with explicit groupid/username params;
-        // if they are missing, nothing was submitted.
-        $groupid = optional_param('groupid', -1, PARAM_INT);
-        $username = optional_param('username', '', PARAM_RAW);
-        if ($groupid < 0 || $username === '') {
-            return;
+        $cm = get_coursemodule_from_id('collaborativefolders', $cmid);
+        if (!$cm) {
+            return false;
         }
 
-        // Only act on an actual form submission (POST to the form action), not on a plain page view.
-        $formaction = new \moodle_url('/mod/collaborativefolders/view.php', [
-            'id' => $cm->id,
-            'groupid' => $groupid,
-            'username' => $username,
-        ]);
-        $form = new \mod_collaborativefolders\permissions_form($formaction, [
-            'cmid' => $cm->id,
-            'groupid' => $groupid,
-            'username' => $username,
-        ]);
-        if (!$form->is_submitted()) {
-            return;
-        }
-        // The form posts a hidden sesskey field (see permissions_form::definition()); verify it so
-        // the form cannot be submitted/replayed without a fresh session token.
-        // NOTE: use require_sesskey(), NOT confirm_sesskey(): in Moodle 5.3 confirm_sesskey()
-        // only RETURNS true/false (verified in lib/sessionlib.php) - calling it without
-        // checking the result is a no-op. require_sesskey() throws 'invalidsesskey' (404).
-        require_sesskey();
-
-        if (!($fromform = $form->get_data())) {
-            return;
-        }
-
-        $username = (string)$fromform->username;
-        $permlevel = (int)$fromform->permissions;
-
-        $servicename = get_config('collaborativefolders', 'servicename');
-        $nextpage = new \moodle_url('/mod/collaborativefolders/view.php#folder-' . $groupid, ['id' => $cm->id]);
-
-        $sharepath = toolbox::get_base_path($cm->id);
+        $sharepath = toolbox::get_base_path($cmid);
         if ($groupid !== 0) {
             $sharepath .= '/' . toolbox::get_group_folder($groupid);
         }
 
-        $linkrec = $DB->get_record('collaborativefolders_link', ['cmid' => $cm->id, 'groupid' => $groupid,
+        $linkrec = $DB->get_record('collaborativefolders_link', ['cmid' => $cmid, 'groupid' => $groupid,
             'owncloudusername' => $username]);
 
         try {
@@ -377,8 +344,7 @@ class view_controller {
         } catch (share_failed_exception $e) {
             if ($permlevel === 0) {
                 // Nothing to fall back to for deletions.
-                redirect($nextpage, get_string('permission_change_failed', 'mod_collaborativefolders', $servicename),
-                    null, \core\output\notification::NOTIFY_ERROR);
+                return false;
             }
             // Fallback: the remote state does not match what the operation expected (share missing
             // or permission change refused, e.g. downgrading below the minimum). Reconcile: drop the
@@ -390,13 +356,11 @@ class view_controller {
                 }
                 $systemclient->generate_share($sharepath, $username, $chosenname, $permlevel);
             } catch (\moodle_exception $e2) {
-                redirect($nextpage, get_string('permission_change_failed', 'mod_collaborativefolders', $servicename),
-                    null, \core\output\notification::NOTIFY_ERROR);
+                return false;
             }
         } catch (\moodle_exception $e) {
-            // Unexpected error (e.g. share not found for a deletion): report it, keep the old state.
-            redirect($nextpage, get_string('permission_change_failed', 'mod_collaborativefolders', $servicename),
-                null, \core\output\notification::NOTIFY_ERROR);
+            // Unexpected error (e.g. share not found for a deletion): keep the old state.
+            return false;
         }
 
         // Update the link record (permissions and share id).
@@ -434,16 +398,7 @@ class view_controller {
         ]);
         $event->trigger();
 
-        if ($permlevel === 0) {
-            redirect($nextpage, get_string('permission_deleted_done', 'mod_collaborativefolders', $servicename) . $synctext,
-                null, \core\output\notification::NOTIFY_SUCCESS);
-        }
-        if ($permlevel === \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ) {
-            redirect($nextpage, get_string('permission_readonly_done', 'mod_collaborativefolders', $servicename) . $synctext,
-                null, \core\output\notification::NOTIFY_SUCCESS);
-        }
-        redirect($nextpage, get_string('permission_edit_done', 'mod_collaborativefolders', $servicename) . $synctext,
-            null, \core\output\notification::NOTIFY_SUCCESS);
+        return ['ok' => true, 'syncfailed' => $syncfailed, 'synctext' => $synctext];
     }
 
     /**
