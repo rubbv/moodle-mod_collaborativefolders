@@ -16,6 +16,8 @@
 
 namespace mod_collaborativefolders;
 
+use core\output\html_writer;
+
 defined('MOODLE_INTERNAL') || die();
 
 require_once($CFG->libdir . '/formslib.php');
@@ -65,7 +67,7 @@ class fileshare_form extends \moodleform {
                     'type' => 'checkbox', 'name' => 'users[]', 'value' => $user, 'id' => $id,
                     'class' => 'form-check-input',
                 ])
-                . html_writer::label(html_writer::escape($user), $id, false, ['class' => 'form-check-label'])
+                . html_writer::label(\s($user), $id, false, ['class' => 'form-check-label'])
                 . '</div>';
         }
         $html .= '</fieldset>';
