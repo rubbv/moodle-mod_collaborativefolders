@@ -79,6 +79,18 @@ define(['core/ajax', 'core/notification'], function(ajax, notification) {
                 }
             });
         });
+
+        // Auto-submit the compact permission selects (change -> form submit). Each select
+        // lives in its own tiny inline <form data-autosubmit>, so one change submits it.
+        table.querySelectorAll('form[data-autosubmit]').forEach((form) => {
+            const sel = form.querySelector('select.cf-permselect');
+            if (!sel) {
+                return;
+            }
+            sel.addEventListener('change', () => {
+                form.submit();
+            });
+        });
     };
 
     return {init};

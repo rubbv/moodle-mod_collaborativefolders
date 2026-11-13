@@ -21,7 +21,23 @@
     display: inline-block;
     width: 1em;
 }
-.collaborativefolders-access .generaltable td.fw-bold {
-    min-width: 160px;
+.collaborativefolders-access .cf-usercell {
+    font-weight: 600;
+    white-space: nowrap;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.collaborativefolders-access .cf-filelist {
+    border-left: 2px solid #dee2e6;
+    padding: 0.2rem 0 0.2rem 0.5rem;
+    margin-top: 0.1rem;
+    max-width: 480px;
+}
+.collaborativefolders-access .cf-fileline {
+    margin-bottom: 0.1rem;
+}
+.collaborativefolders-access .cf-filepath {
+    max-width: 300px;
 }
 

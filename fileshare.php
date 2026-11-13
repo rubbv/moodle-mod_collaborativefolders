@@ -166,12 +166,13 @@ if ($action === 'add') {
         null, $noticelevel);
 
 } else if ($action === 'update') {
-    // Change the permission level of an existing access inline (current-access row):
-    // folder share (US-4, with the full re-share/file-share sync cascade) or one tracked
-    // file share (OCS PUT, verified S25).
+    // Change or REMOVE an existing access inline (current-access row, auto-submitting
+    // select): value 0 = remove (folder share: US-4 deletion with the full re-share/file-
+    // share sync cascade; file share: OCS delete). Any other value updates the permission
+    // (folder: apply_folder_share with sync cascade; file: OCS PUT, verified S25).
     $sharetype = optional_param('sharetype', 'file', PARAM_ALPHA);
-    $perm = optional_param('perm', 0, PARAM_INT);
-    if (!in_array($perm, [1, 3, 15, 31], true)) {
+    $perm = optional_param('perm', -1, PARAM_INT);
+    if (!in_array($perm, [0, 1, 3, 15, 31], true)) {
         $fail('fileshare_failed');
     }
 
@@ -191,8 +192,8 @@ if ($action === 'add') {
             $fail('fileshare_failed');
         }
         $synctext = $result['synctext'];
-        redirect($nextpage,
-            get_string('fileshare_update_done', 'mod_collaborativefolders') . $synctext,
+        $msg = $perm === 0 ? 'fileshare_removal_done' : 'fileshare_update_done';
+        redirect($nextpage, get_string($msg, 'mod_collaborativefolders') . $synctext,
             null, \core\output\notification::NOTIFY_SUCCESS);
     }
 
@@ -208,6 +209,29 @@ if ($action === 'add') {
     $username = $linkrec && !empty($linkrec->owncloudusername) ? (string)$linkrec->owncloudusername : '';
     if ($username === '') {
         $fail('fileshare_failed');
+    }
+    if ($perm === 0) {
+        // Remove the file share (the select's 'remove access' value).
+        try {
+            $systemclient->delete_share_by_id((int)$row->shareid);
+        } catch (\moodle_exception $e) {
+            // Remote share already gone: still drop the stale DB row so the list stays honest.
+        }
+        $DB->delete_records('collaborativefolders_fileshare', ['id' => $row->id]);
+        \mod_collaborativefolders\event\share_permissions_changed::create([
+            'context' => $context,
+            'objectid' => $cm->instance,
+            'other' => [
+                'cmid' => $cmid,
+                'groupid' => $groupid,
+                'username' => $username,
+                'permissions' => 0,
+                'action' => 'fileshare_delete',
+                'path' => (string)$row->path,
+            ],
+        ])->trigger();
+        redirect($nextpage, get_string('fileshare_remove_done', 'mod_collaborativefolders'),
+            null, \core\output\notification::NOTIFY_SUCCESS);
     }
     // Clamp file permissions to the file bit set (NC clamps to max 7 anyway; keep 1/3).
     $fileperm = $perm === 3 ? 3 : 1;
