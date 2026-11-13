@@ -241,9 +241,24 @@ class renderer extends plugin_renderer_base {
             return '';
         }
 
-        // Users selectable in the grant form: everyone with a link record of this folder.
+        // Users selectable in the grant form: everyone with a link record of this folder
+        // (NC username + Moodle user id, for the autocomplete user picker).
         $records = $DB->get_records('collaborativefolders_link', ['cmid' => $cmid, 'groupid' => $group->id],
             'id ASC', 'id, userid, owncloudusername, link, permissions');
+        if (!$records) {
+            return '';
+        }
+        $users = [];
+        // Moodle users of this folder, for the autocomplete picker (name + id).
+        $linkeduserids = array_unique(array_filter(array_map(static fn($r) => (int)$r->userid, array_values($records))));
+        $moodusers = $linkeduserids
+            ? $DB->get_records_sql(
+                'SELECT id, firstname, lastname, email, auth, deleted
+                 FROM {user} WHERE id IN (' . implode(',', array_map('intval', $linkeduserids)) . ')',
+                []
+            )
+            : [];
+        $picker = [];
         $users = [];
         $current = [];
         foreach ($records as $record) {
@@ -252,86 +267,134 @@ class renderer extends plugin_renderer_base {
             }
             $username = (string)$record->owncloudusername;
             $users[] = $username;
+            $mu = $moodusers[(int)$record->userid] ?? null;
+            $fullname = $mu ? fullname($mu)
+                : get_string('fileshare_userunconnected', 'mod_collaborativefolders', $username);
+            $picker[] = [
+                'id' => (int)$record->userid,
+                'label' => $fullname,
+                'hasnc' => true,
+            ];
 
             // Folder share row (live permissions from the OCS share, fallback to stored value).
             $share = $systemclient->get_existing_share($this->get_share_path($cmid, $group->id), $username);
             $folderperm = $share !== null ? (int)$share->permissions
                 : (array_key_exists('permissions', (array)$record) ? (int)$record->permissions
                     : \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_ALL);
-            $current[] = [
-                'username' => $username,
-                'item' => get_string('fileshare_folderitem', 'mod_collaborativefolders'),
-                'permissions' => $this->permission_label($folderperm),
-                'sharetype' => 'folder',
-                'shareid' => '',
-                'remove' => $this->render_access_remove_form_html($cmid, $group->id, $username, 'folder', 0),
-            ];
 
-            // File share rows (from the tracking table).
+            // File shares of this user (tracking table), grouped under the user row.
+            $files = [];
             $fileshares = $DB->get_records('collaborativefolders_fileshare',
                 ['cmid' => $cmid, 'groupid' => $group->id, 'userid' => (int)$record->userid], 'path ASC',
                 'id, path, permissions, shareid');
             foreach ($fileshares as $fs) {
-                $current[] = [
-                    'username' => $username,
-                    'item' => (string)$fs->path,
-                    'permissions' => $this->permission_label((int)$fs->permissions),
-                    'sharetype' => 'file',
-                    'shareid' => (int)$fs->id,
+                $files[] = [
+                    'path' => (string)$fs->path,
+                    'permissions' => (int)$fs->permissions,
+                    'permoptions' => $this->file_perm_options_html((int)$fs->id, (int)$fs->permissions),
                     'remove' => $this->render_access_remove_form_html($cmid, $group->id, $username, 'file', (int)$fs->id),
                 ];
             }
+
+            $current[] = [
+                'rowid' => 'cfs' . substr(md5((string)$record->userid . '|' . $cmid . '|' . $group->id), 0, 8),
+                'username' => $username,
+                'fullname' => $fullname,
+                'folderperm' => $folderperm,
+                'folderpermlabel' => $this->permission_label($folderperm),
+                'folderpermoptions' => $this->folder_perm_options_html($cmid, $group->id, $username, $folderperm),
+                'remove' => $this->render_access_remove_form_html($cmid, $group->id, $username, 'folder', 0),
+                'files' => $files,
+                'filecount' => count($files),
+            ];
         }
         if (!$users) {
             return '';
         }
+        usort($current, static fn($a, $b) => strcmp((string)$a->fullname, (string)$b->fullname));
+
+        // Client-side name filter for the current-access rows (large courses).
+        $this->page->requires->js_call_amd('mod_collaborativefolders/accessfilter', 'init', [
+            'containerid' => 'collabfolders-access',
+            'strings' => [
+                'filternone' => get_string('access_filternone', 'mod_collaborativefolders'),
+            ],
+        ]);
 
         return $this->render_from_template('mod_collaborativefolders/access', [
-            'grantform' => $this->render_fileshare_form_html($cmid, $group->id, $users),
+            'grantform' => $this->render_fileshare_form_html($cmid, $group->id, $users, $picker),
             'current' => $current,
             'hascurrent' => !empty($current),
+            'currentcount' => count($current),
         ]);
     }
 
     /**
-     * Permission label for a bitmask (folder or file context).
-     * @param int $perm
-     * @return string
-     */
-    private function permission_label(int $perm): string {
-        switch ($perm) {
-            case 1:
-                return get_string('permissions_readonly', 'mod_collaborativefolders');
-            case 3:
-            case 15:
-                return get_string('permissions_readwrite', 'mod_collaborativefolders');
-            case 31:
-                return get_string('permissions_all', 'mod_collaborativefolders');
-        }
-        return (string)$perm;
-    }
-
-    /**
-     * Render the grant form (fileshare_form, action=add) as HTML.
+     * Render the folder permission options for the inline update select of a current access row.
      *
-     * @param int $cmid Course module ID
-     * @param int $groupid Group ID (0 = course folder)
-     * @param string[] $users NC usernames selectable as recipients
-     * @return string Rendered form HTML
+     * @param int $cmid
+     * @param int $groupid
+     * @param string $username
+     * @param int $selected Currently selected permission.
+     * @return string Rendered select element (HTML).
      */
-    private function render_fileshare_form_html(int $cmid, int $groupid, array $users): string {
-        $formaction = new \moodle_url('/mod/collaborativefolders/fileshare.php', [
+    private function folder_perm_options_html(int $cmid, int $groupid, string $username, int $selected): string {
+        $action = new \moodle_url('/mod/collaborativefolders/fileshare.php', [
             'id' => $cmid,
             'groupid' => $groupid,
+            'username' => $username,
+            'action' => 'update',
+            'sharetype' => 'folder',
         ]);
-        $form = new fileshare_form($formaction, [
-            'cmid' => $cmid,
-            'groupid' => $groupid,
-            'users' => $users,
+        $permoptions = [
+            1 => get_string('permissions_readonly', 'mod_collaborativefolders'),
+            15 => get_string('permissions_readwrite', 'mod_collaborativefolders'),
+            31 => get_string('permissions_all', 'mod_collaborativefolders'),
+        ];
+        // Keep the live value selectable even if it is not one of the standard levels.
+        if (!array_key_exists($selected, $permoptions) && $selected !== 0) {
+            $permoptions[$selected] = $this->permission_label($selected);
+        }
+        $html = html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
+        $html .= html_writer::select($permoptions, 'perm', $selected, false,
+            ['class' => 'custom-select custom-select-sm form-control form-control-sm d-inline-block w-auto']);
+        $html .= html_writer::empty_tag('input', [
+            'type' => 'submit', 'value' => get_string('fileshare_btnupdate', 'mod_collaborativefolders'),
+            'class' => 'btn btn-sm btn-outline-secondary',
         ]);
-        ob_start();
-        $form->display();
-        return (string)ob_get_clean();
+        return html_writer::start_tag('form', ['method' => 'post', 'action' => $action->out(false), 'class' => 'd-inline gap-1'])
+            . $html . html_writer::end_tag('form');
+    }
+
+    /**
+     * Render the file permission options for the inline update select of one file share row.
+     *
+     * @param int $rowid Fileshare tracking row id.
+     * @param int $selected Currently selected permission.
+     * @return string Rendered select element (HTML).
+     */
+    private function file_perm_options_html(int $rowid, int $selected): string {
+        $action = new \moodle_url('/mod/collaborativefolders/fileshare.php', [
+            'action' => 'update',
+            'sharetype' => 'file',
+            'shareid' => $rowid,
+        ]);
+        $permoptions = [
+            1 => get_string('permissions_readonly', 'mod_collaborativefolders'),
+            3 => get_string('permissions_readwrite', 'mod_collaborativefolders'),
+        ];
+        if (!array_key_exists($selected, $permoptions) && $selected !== 0) {
+            $permoptions[$selected] = $this->permission_label($selected);
+        }
+        $html = html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
+        $html .= html_writer::select($permoptions, 'perm', $selected, false,
+            ['class' => 'custom-select custom-select-sm form-control form-control-sm d-inline-block w-auto']);
+        $html .= html_writer::empty_tag('input', [
+            'type' => 'submit', 'value' => get_string('fileshare_btnupdate', 'mod_collaborativefolders'),
+            'class' => 'btn btn-sm btn-outline-secondary',
+        ]);
+        return html_writer::start_tag('form', ['method' => 'post', 'action' => $action->out(false), 'class' => 'd-inline gap-1'])
+            . $html . html_writer::end_tag('form');
     }
 
     /**
@@ -354,18 +417,61 @@ class renderer extends plugin_renderer_base {
             'sharetype' => $sharetype,
             'shareid' => $rowid,
         ]);
-        $html = html_writer::start_tag('form', [
-            'method' => 'post',
-            'action' => $action->out(false),
-            'class' => 'd-inline',
-        ]);
-        $html .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
+        $html = html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
         $html .= html_writer::empty_tag('input', [
             'type' => 'submit', 'value' => get_string('fileshare_btnremove', 'mod_collaborativefolders'),
             'class' => 'btn btn-sm btn-outline-danger',
         ]);
-        $html .= html_writer::end_tag('form');
-        return $html;
+        return html_writer::start_tag('form', [
+            'method' => 'post',
+            'action' => $action->out(false),
+            'class' => 'd-inline',
+        ]) . $html . html_writer::end_tag('form');
+    }
+
+    /**
+     * Permission label for a bitmask (folder or file context).
+     * @param int $perm
+     * @return string
+     */
+    private function permission_label(int $perm): string {
+        switch ($perm) {
+            case 0:
+                return get_string('permissions_none', 'mod_collaborativefolders');
+            case 1:
+                return get_string('permissions_readonly', 'mod_collaborativefolders');
+            case 3:
+            case 15:
+                return get_string('permissions_readwrite', 'mod_collaborativefolders');
+            case 31:
+                return get_string('permissions_all', 'mod_collaborativefolders');
+        }
+        return (string)$perm;
+    }
+
+    /**
+     * Render the grant form (fileshare_form, action=add) as HTML.
+     *
+     * @param int $cmid Course module ID
+     * @param int $groupid Group ID (0 = course folder)
+     * @param string[] $users NC usernames selectable as recipients
+     * @param array[] $picker Moodle users (id/label/hasnc) for the autocomplete user picker
+     * @return string Rendered form HTML
+     */
+    private function render_fileshare_form_html(int $cmid, int $groupid, array $users, array $picker = []): string {
+        $formaction = new \moodle_url('/mod/collaborativefolders/fileshare.php', [
+            'id' => $cmid,
+            'groupid' => $groupid,
+        ]);
+        $form = new fileshare_form($formaction, [
+            'cmid' => $cmid,
+            'groupid' => $groupid,
+            'users' => $users,
+            'picker' => $picker,
+        ]);
+        ob_start();
+        $form->display();
+        return (string)ob_get_clean();
     }
 
     /**

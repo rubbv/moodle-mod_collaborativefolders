@@ -1,3 +1,4 @@
+<?php
 // This file is part of Moodle - http://moodle.org/
 //
 // Moodle is free software: you can redistribute it and/or modify
@@ -55,7 +56,7 @@ $fail = function(string $lang) use ($nextpage) {
         \core\output\notification::NOTIFY_ERROR);
 };
 
-if (!in_array($action, ['add', 'remove'], true)) {
+if (!in_array($action, ['add', 'remove', 'update'], true)) {
     $fail('fileshare_failed');
 }
 
@@ -71,13 +72,15 @@ if ($groupid !== 0) {
 }
 
 if ($action === 'add') {
-    $users = array_values(array_filter(array_map('trim', optional_param_array('users', [], PARAM_RAW)),
-        fn($u) => $u !== ''));
+    // The grant form submits Moodle user ids (core autocomplete multi-select); the NC
+    // username is resolved from the link record, never taken from client input.
+    $userids = array_values(array_filter(array_map('intval',
+        optional_param_array('userids', [], PARAM_INT)), fn($u) => $u > 0));
     $paths = array_values(array_filter(array_map('trim', optional_param_array('paths', [], PARAM_RAW)),
         fn($p) => $p !== ''));
     $perms = optional_param_array('perms', [], PARAM_INT);
 
-    if (!$users || !$paths) {
+    if (!$userids || !$paths) {
         $fail('fileshare_noselection');
     }
     // Granting access to users always includes the folder itself (NC permissions are the
@@ -90,13 +93,14 @@ if ($action === 'add') {
     $failed = 0;
     $syncfailed = 0;
 
-    foreach ($users as $username) {
+    foreach ($userids as $userid) {
         $linkrec = $DB->get_record('collaborativefolders_link', ['cmid' => $cmid, 'groupid' => $groupid,
-            'owncloudusername' => $username]);
+            'userid' => $userid]);
         if (!$linkrec || empty($linkrec->owncloudusername)) {
             $failed++;
             continue;
         }
+        $username = (string)$linkrec->owncloudusername;
         foreach ($paths as $i => $relpath) {
             $perm = (int)($perms[$i] ?? 1);
             if (!in_array($perm, [1, 3, 15, 31], true)) {
@@ -144,7 +148,7 @@ if ($action === 'add') {
         'other' => [
             'cmid' => $cmid,
             'groupid' => $groupid,
-            'username' => implode(',', $users),
+            'username' => (string)$userid,
             'permissions' => 0,
             'action' => 'fileshare_create',
             'count' => $applied,
@@ -160,6 +164,75 @@ if ($action === 'add') {
     redirect($nextpage,
         get_string($msg, 'mod_collaborativefolders', (object)['count' => $applied]) . $synctext,
         null, $noticelevel);
+
+} else if ($action === 'update') {
+    // Change the permission level of an existing access inline (current-access row):
+    // folder share (US-4, with the full re-share/file-share sync cascade) or one tracked
+    // file share (OCS PUT, verified S25).
+    $sharetype = optional_param('sharetype', 'file', PARAM_ALPHA);
+    $perm = optional_param('perm', 0, PARAM_INT);
+    if (!in_array($perm, [1, 3, 15, 31], true)) {
+        $fail('fileshare_failed');
+    }
+
+    if ($sharetype === 'folder') {
+        $username = optional_param('username', '', PARAM_RAW);
+        if ($username === '') {
+            $fail('fileshare_failed');
+        }
+        $linkrec = $DB->get_record('collaborativefolders_link', ['cmid' => $cmid, 'groupid' => $groupid,
+            'owncloudusername' => $username]);
+        if (!$linkrec) {
+            $fail('fileshare_failed');
+        }
+        $result = \mod_collaborativefolders\view_controller::apply_folder_share(
+            $cmid, $groupid, $username, $perm, $systemclient, $context);
+        if (!$result) {
+            $fail('fileshare_failed');
+        }
+        $synctext = $result['synctext'];
+        redirect($nextpage,
+            get_string('fileshare_update_done', 'mod_collaborativefolders') . $synctext,
+            null, \core\output\notification::NOTIFY_SUCCESS);
+    }
+
+    // One tracked file/sub-folder share.
+    $shareid = required_param('shareid', PARAM_INT);
+    $row = $DB->get_record('collaborativefolders_fileshare', ['id' => $shareid, 'cmid' => $cmid,
+        'groupid' => $groupid]);
+    if (!$row) {
+        $fail('fileshare_failed');
+    }
+    $linkrec = $DB->get_record('collaborativefolders_link', ['cmid' => $cmid, 'groupid' => $groupid,
+        'userid' => (int)$row->userid]);
+    $username = $linkrec && !empty($linkrec->owncloudusername) ? (string)$linkrec->owncloudusername : '';
+    if ($username === '') {
+        $fail('fileshare_failed');
+    }
+    // Clamp file permissions to the file bit set (NC clamps to max 7 anyway; keep 1/3).
+    $fileperm = $perm === 3 ? 3 : 1;
+    try {
+        $systemclient->update_file_share_by_id((int)$row->shareid, $fileperm);
+        $DB->set_field('collaborativefolders_fileshare', 'permissions', $fileperm, ['id' => $row->id]);
+    } catch (\moodle_exception $e) {
+        $fail('fileshare_failed');
+    }
+
+    \mod_collaborativefolders\event\share_permissions_changed::create([
+        'context' => $context,
+        'objectid' => $cm->instance,
+        'other' => [
+            'cmid' => $cmid,
+            'groupid' => $groupid,
+            'username' => $username,
+            'permissions' => $fileperm,
+            'action' => 'fileshare_update',
+            'path' => (string)$row->path,
+        ],
+    ])->trigger();
+
+    redirect($nextpage, get_string('fileshare_update_done', 'mod_collaborativefolders'),
+        null, \core\output\notification::NOTIFY_SUCCESS);
 
 } else if ($action === 'remove') {
     $sharetype = optional_param('sharetype', 'file', PARAM_ALPHA);

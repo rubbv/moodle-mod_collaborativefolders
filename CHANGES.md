@@ -1,6 +1,31 @@
 CHANGELOG
 =========
 
+v5.3-r5 (2026-11-13)
+------------------
+* US-4 access widget made scale-friendly for large courses (20-200+ participants):
+  * Grant form: user checkboxes replaced by the core autocomplete multi-select
+    (search box + chips, the standard Moodle pattern for long user lists).
+    Submissions carry Moodle user ids; the NC username is resolved server-side
+    from the link record (no client username text is trusted).
+  * Current accesses: one row PER USER instead of one row per user x item. The
+    folder permission has an inline update (select + apply), the user's file
+    shares collapse under a toggle, each with its own inline permission update
+    and remove. A client-side name filter narrows the list; rows are sorted by
+    user name.
+  * New fileshare.php action `update` changes the permission of an existing
+    folder share (full re-share/file-share sync cascade) or one tracked file
+    share (OCS PUT) without removing and re-creating it.
+  * File tree picker now LAZY-LOADS: only the top level is fetched; sub-folder
+    children are loaded on demand when expanded (fileread.php accepts an
+    optional `path` parameter, traversal-guarded). Scales to thousands of files.
+  * Fixed: fileshare.php was missing its `<?php` opening tag since the
+    v5.3-r4 unified-widget commit - every submission returned the raw source
+    instead of running (the browser tests of S26 only checked rendering).
+  * Fixed: the permission label for "no access" (0) now reads "No access"
+    instead of the raw "0"; the missing amd/build/ directory broke the file
+    picker AMD module (404, empty tree).
+
 v5.3-r4 (2026-11-11)
 ------------------
 * US-4 (file granularity): teachers can now grant, change and remove access to SINGLE

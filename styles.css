@@ -2,3 +2,26 @@
 .path-mod-collaborativefolders .groupfolderinfo.details.generaltable th + td {
     width: 17%;
 }
+
+/* US-4 unified access widget (file granularity). */
+.collaborativefolders-access .cf-tree-toggle {
+    display: inline-block;
+    transition: transform 0.1s ease-out;
+}
+.collaborativefolders-access .cf-tree-row .cf-tree-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 40%;
+}
+.collaborativefolders-access .cf-tree-loading {
+    font-size: 0.85rem;
+}
+.collaborativefolders-access .cf-filestoggle-icon {
+    display: inline-block;
+    width: 1em;
+}
+.collaborativefolders-access .generaltable td.fw-bold {
+    min-width: 160px;
+}
+

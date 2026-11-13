@@ -368,20 +368,25 @@ class system_folder_access {
     }
 
     /**
-     * List the items (files and sub-folders) of the collaborative folder RECURSIVELY for the
+     * List the items (files and sub-folders) of the collaborative folder for the
      * teacher's file picker (US-4, file granularity) via WebDAV PROPFIND.
      *
-     * S25 finding P5: a recursive PROPFIND (Depth: infinity) on the dev folder with ~100 files
-     * takes ~0.5 s - acceptable. A safety cap protects against runaway listings.
+     * Two modes:
+     *  - recursive (default): the whole tree in one PROPFIND (S25 finding P5: ~100 files
+     *    take ~0.5 s - acceptable for small folders).
+     *  - lazy (recursive = false): ONLY the direct children of the folder - used by the
+     *    lazy file picker, which expands sub-folders on demand (scales to thousands of
+     *    files; each request stays tiny).
      *
      * @param string $path Path of the folder as owned by the system account (no leading '/').
      * @param int $maxnodes Safety cap on the number of returned nodes.
+     * @param bool $recursive Whether to descend into sub-folders (false = direct children only).
      * @return array[] Flat list of ['name' => short name, 'path' => folder-relative path (no
      *         leading '/', '/'-separated; append to the folder path for OCS calls), 'isdir' => bool].
-     *         Order: depth-first, folders interleaved with files.
+     *         Order: depth-first (recursive) or listing order (lazy).
      * @throws \moodle_exception on connection error.
      */
-    public function list_folder_tree(string $path, int $maxnodes = 1000): array {
+    public function list_folder_tree(string $path, int $maxnodes = 1000, bool $recursive = true): array {
         $this->initiate_webdavclient($this->systemclient);
         if (!$this->webdav->open()) {
             throw new \moodle_exception(get_string('socketerror', 'mod_collaborativefolders'));
@@ -425,7 +430,7 @@ class system_folder_access {
                 }
                 $isdir = !empty($entry['resourcetype']) && strpos((string)$entry['resourcetype'], 'collection') !== false;
                 $result[] = ['name' => basename($href), 'path' => $relative, 'isdir' => $isdir];
-                if ($isdir) {
+                if ($isdir && $recursive) {
                     $queue[] = $href;
                 }
                 if (++$count >= $maxnodes) {

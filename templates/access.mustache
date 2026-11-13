@@ -17,20 +17,35 @@
 {{!
     @template mod_collaborativefolders/access
 
-    Unified US-4 access widget for teachers: grant folder and/or file access in one
-    form (user checkboxes + item tree, per-item permissions) and see/remove the
-    current accesses (one row per user per item).
+    Unified US-4 access widget for teachers, sized for large courses:
+
+    * Grant access: ONE core autocomplete multi-select (search + chips) for the
+      users and a compact item tree (whole folder row + lazy file tree).
+    * Current accesses: ONE row PER USER (not per user x item). The folder
+      permission has an inline update select; the user's file shares collapse
+      under a toggle, each with its own inline permission update and a remove
+      button. A client-side filter box narrows the user list.
 
     Context variables required for this template:
     * grantform - rendered grant form (HTML)
     * hascurrent - whether the current-access table has rows
-    * current - list of objects:
+    * currentcount - number of user rows (for the "showing X" line)
+    * current - list of objects (one per user):
+        * rowid - safe unique id (for the collapse target)
         * username - NC/SciEbo username
-        * item - 'whole folder' label or folder-relative path
-        * permissions - human-readable permission label
-        * remove - rendered remove form (HTML)
+        * fullname - display name (for filtering + a11y)
+        * folderperm - raw permission bitmask of the folder share (0 = none)
+        * folderpermlabel - human-readable folder permission label
+        * folderpermoptions - rendered inline update form (select + apply) (HTML)
+        * remove - rendered remove form for the folder access (HTML)
+        * files - list of objects:
+            * path - folder-relative path
+            * permissions - raw permission bitmask (1/3)
+            * permoptions - rendered inline update form (select + apply) (HTML)
+            * remove - rendered remove form for this file share (HTML)
+        * filecount - number of file shares (badge label)
 }}
-<div class="collaborativefolders-access">
+<div class="collaborativefolders-access" id="collabfolders-access">
     <h4>{{#str}}access_header, mod_collaborativefolders{{/str}}</h4>
     <p class="form-help">{{#str}}fileshare_hint, mod_collaborativefolders{{/str}}</p>
 
@@ -44,26 +59,68 @@
     </div>
 
     {{#hascurrent}}
-    <h5>{{#str}}access_current, mod_collaborativefolders{{/str}}</h5>
-    <table class="generaltable fullwidth">
+    <div class="d-flex align-items-center justify-content-between mb-1">
+        <h5 class="mb-0">{{#str}}access_current, mod_collaborativefolders{{/str}}
+            <span class="badge text-bg-secondary">{{currentcount}}</span></h5>
+        <div class="input-group input-group-sm" style="max-width: 260px;">
+            <span class="input-group-text">{{#str}}access_filter, mod_collaborativefolders{{/str}}</span>
+            <input type="search" class="form-control" id="collabfolders-access-filter"
+                   data-region="accessfilter" aria-label="{{#str}}access_filter, mod_collaborativefolders{{/str}}">
+        </div>
+    </div>
+    <table class="generaltable fullwidth" data-region="currentaccess">
         <thead>
             <tr>
                 <th scope="col">{{#str}}permissions_user, mod_collaborativefolders{{/str}}</th>
-                <th scope="col">{{#str}}fileshare_item, mod_collaborativefolders{{/str}}</th>
-                <th scope="col">{{#str}}permissions, mod_collaborativefolders{{/str}}</th>
+                <th scope="col">{{#str}}fileshare_folderitem, mod_collaborativefolders{{/str}}</th>
+                <th scope="col">{{#str}}fileshare_files, mod_collaborativefolders{{/str}}</th>
                 <th scope="col">{{#str}}fileshare_actions, mod_collaborativefolders{{/str}}</th>
             </tr>
         </thead>
         <tbody>
             {{#current}}
-            <tr>
-                <td>{{username}}</td>
-                <td>{{item}}</td>
-                <td>{{permissions}}</td>
-                <td>{{{remove}}}</td>
+            <tr data-username="{{username}}" data-fullname="{{fullname}}">
+                <td class="fw-bold">{{fullname}}</td>
+                <td>
+                    {{#folderperm}}
+                        {{#str}}access_folderlevel, mod_collaborativefolders{{/str}}
+                        {{{folderpermoptions}}}
+                    {{/folderperm}}
+                    {{^folderperm}}
+                        <span class="text-muted">{{#str}}permissions_none, mod_collaborativefolders{{/str}}</span>
+                    {{/folderperm}}
+                </td>
+                <td>
+                    {{#filecount}}
+                        <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none cf-filestoggle"
+                                data-bs-toggle="collapse"
+                                data-bs-target="#{{rowid}}"
+                                aria-expanded="false"
+                                aria-controls="{{rowid}}">
+                            <span class="cf-filestoggle-icon">&#9656;</span>
+                            <span class="badge text-bg-light">{{filecount}}</span>
+                        </button>
+                        <div class="collapse" id="{{rowid}}">
+                            <table class="table table-sm table-bordered mb-1">
+                                {{#files}}
+                                <tr>
+                                    <td class="text-break">{{path}}</td>
+                                    <td class="text-nowrap">{{{permoptions}}}</td>
+                                    <td class="text-nowrap">{{{remove}}}</td>
+                                </tr>
+                                {{/files}}
+                            </table>
+                        </div>
+                    {{/filecount}}
+                    {{^filecount}}
+                        <span class="text-muted">{{#str}}fileshare_nothidden, mod_collaborativefolders{{/str}}</span>
+                    {{/filecount}}
+                </td>
+                <td class="text-nowrap">{{{remove}}}</td>
             </tr>
             {{/current}}
         </tbody>
     </table>
+    <p class="form-help cf-filterinfo" hidden>{{#str}}access_filternone, mod_collaborativefolders{{/str}}</p>
     {{/hascurrent}}
 </div>
