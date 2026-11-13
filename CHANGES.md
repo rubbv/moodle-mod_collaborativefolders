@@ -1,6 +1,17 @@
 CHANGELOG
 =========
 
+v5.3-r6 (2026-11-13)
+------------------
+* Current-access list now only shows users that ACTUALLY hold an access (folder
+  share or at least one file share) - in a course with 200 participants the old
+  table listed all 200 linked accounts as "No access" rows. Users without access
+  are selected in the grant form instead.
+* Performance: the folder shares are now fetched with ONE OCS call per page load
+  (new system_folder_access::get_folder_shares()) and the file shares with one
+  DB query - previously the widget issued one identical get_shares() request per
+  folder user.
+
 v5.3-r5 (2026-11-13)
 ------------------
 * US-4 access widget made scale-friendly for large courses (20-200+ participants):

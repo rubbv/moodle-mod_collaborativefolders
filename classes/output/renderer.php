@@ -260,6 +260,15 @@ class renderer extends plugin_renderer_base {
         $picker = [];
         $users = [];
         $current = [];
+        // ALL direct folder shares in ONE OCS call (one per page load, not one per user).
+        $foldershares = $systemclient->get_folder_shares($this->get_share_path($cmid, $group->id));
+        // ALL tracked file shares of the folder in ONE query, keyed by recipient user id.
+        $fileshares = $DB->get_records('collaborativefolders_fileshare',
+            ['cmid' => $cmid, 'groupid' => $group->id], 'path ASC', 'id, userid, path, permissions, shareid');
+        $filesharesbyuser = [];
+        foreach ($fileshares as $fs) {
+            $filesharesbyuser[(int)$fs->userid][] = $fs;
+        }
         foreach ($records as $record) {
             if (empty($record->owncloudusername)) {
                 continue;
@@ -276,17 +285,13 @@ class renderer extends plugin_renderer_base {
             ];
 
             // Folder share row (live permissions from the OCS share, fallback to stored value).
-            $share = $systemclient->get_existing_share($this->get_share_path($cmid, $group->id), $username);
+            $share = $foldershares[$username] ?? null;
             $folderperm = $share !== null ? (int)$share->permissions
                 : (array_key_exists('permissions', (array)$record) ? (int)$record->permissions
                     : \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_ALL);
 
-            // File shares of this user (tracking table), grouped under the user row.
             $files = [];
-            $fileshares = $DB->get_records('collaborativefolders_fileshare',
-                ['cmid' => $cmid, 'groupid' => $group->id, 'userid' => (int)$record->userid], 'path ASC',
-                'id, path, permissions, shareid');
-            foreach ($fileshares as $fs) {
+            foreach ($filesharesbyuser[(int)$record->userid] ?? [] as $fs) {
                 // A file share can never grant MORE than the folder level (NC permissions are
                 // the union of all shares): display + offer the effective level.
                 $effperm = (int)$fs->permissions;
@@ -298,6 +303,14 @@ class renderer extends plugin_renderer_base {
                     'permissions' => $effperm,
                     'permoptions' => $this->access_perm_select_html($cmid, $group->id, $username, 'file', (int)$fs->id, $effperm),
                 ];
+            }
+
+            // The current-access list only shows users that ACTUALLY hold an access
+            // (folder share or at least one file share). In a 200-participant course
+            // listing every linked account would be 200 "No access" rows; those users
+            // belong in the grant form above instead.
+            if ($folderperm === 0 && $files === []) {
+                continue;
             }
 
             $current[] = [

@@ -181,16 +181,42 @@ class system_folder_access {
      * @return \SimpleXMLElement|null Share element of the user (or null if not found)
      */
     public function get_existing_share(string $path, string $username): ?\SimpleXMLElement {
-        $response = $this->ocsclient->call('get_shares', [
-            'path' => $path,
-            'reshares' => false,
-            'subfiles' => false,
-        ]);
-        $xml = simplexml_load_string($response);
-        if ($xml === false || (string)$xml->meta->status !== 'ok') {
-            return null;
+        return $this->get_folder_shares($path)[$username] ?? null;
+    }
+
+    /**
+     * List ALL direct user shares of the given folder in ONE OCS call, keyed by the
+     * recipient's username (share_with).
+     *
+     * Needed by the access widget: it renders one row per folder user, and calling
+     * get_existing_share() per user would issue the same get_shares(path) request N
+     * times per page load (200 users = 200 identical remote calls).
+     *
+     * @param string $path Folder path as owned by the system account.
+     * @return array<string, \SimpleXMLElement> username => share element (empty on remote error).
+     */
+    public function get_folder_shares(string $path): array {
+        $result = [];
+        try {
+            $response = $this->ocsclient->call('get_shares', [
+                'path' => $path,
+                'reshares' => false,
+                'subfiles' => false,
+            ]);
+        } catch (\moodle_exception $e) {
+            return $result;
         }
-        return self::find_share_element($xml->data, $username);
+        $xml = simplexml_load_string($response);
+        if ($xml === false || (string)$xml->meta->status !== 'ok' || $xml->data === null) {
+            return $result;
+        }
+        foreach ($xml->data->element as $share) {
+            $username = (string)$share->share_with;
+            if ($username !== '' && !isset($result[$username])) {
+                $result[$username] = $share;
+            }
+        }
+        return $result;
     }
 
     /**
