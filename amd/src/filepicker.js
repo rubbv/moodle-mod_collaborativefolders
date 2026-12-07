@@ -31,24 +31,28 @@
  */
 define(['core/ajax', 'core/notification'], function(ajax, notification) {
     /**
-     * Initialise the picker inside the given form.
+     * Initialise the picker (js_call_amd passes the config array's elements
+     * as POSITIONAL arguments, not as a single cfg object).
      *
-     * @param {object} cfg
-     * @param {string} cfg.formid Id of the form element that submits the selection.
-     * @param {number} cfg.cmid Course module id (for the JSON endpoint).
-     * @param {number} cfg.groupid Group id (0 = course folder).
-     * @param {number} cfg.startindex Index of the first tree row (the 'whole folder'
+     * @param {string} formid Form element identifier (kept for compatibility).
+     * @param {number} cmid Course module id (for the JSON endpoint).
+     * @param {number} groupid Group id (0 = course folder).
+     * @param {number} startindex Index of the first tree row (the 'whole folder'
      *        row rendered by PHP uses index 0).
-     * @param {object} cfg.strings Localised strings (item, permissions,
+     * @param {object} strings Localised strings (item, permissions,
      *        permissions_read, permissions_readwrite, permissions_all, selectall,
      *        loading, error, empty).
      */
-    const init = function(cfg) {
-        const form = document.getElementById(cfg.formid);
-        if (!form) {
-            return;
-        }
-        const container = form.querySelector('.collabfolders-filetree');
+    const init = function(formid, cmid, groupid, startindex, strings) {
+        const cfg = {formid, cmid, groupid, startindex, strings};
+        // NOTE: the rendered QuickForm <form> carries a random mform2_* id, so the
+        // form CANNOT be located by its form name; locate the tree container
+        // directly (one per rendered widget) and verify it belongs to this
+        // form's cmid/groupid pair before initialising.
+        const container = Array.prototype.find.call(
+            document.querySelectorAll('.collabfolders-filetree'),
+            (el) => el.dataset.cmid == cfg.cmid && el.dataset.groupid == cfg.groupid
+        );
         if (!container) {
             return;
         }

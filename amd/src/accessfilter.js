@@ -25,13 +25,14 @@
  */
 define(['core/ajax', 'core/notification'], function(ajax, notification) {
     /**
-     * Wire the filter input inside the given container.
+     * Wire the filter input inside the given container (js_call_amd passes the
+     * config array's elements as POSITIONAL arguments, not as a single cfg object).
      *
-     * @param {object} cfg
-     * @param {string} cfg.containerid Id of the .collaborativefolders-access container.
-     * @param {object} cfg.strings Localised strings (filternone).
+     * @param {string} containerid Id of the .collaborativefolders-access container.
+     * @param {object} strings Localised strings (filternone).
      */
-    const init = function(cfg) {
+    const init = function(containerid, strings) {
+        const cfg = {containerid, strings};
         const container = document.getElementById(cfg.containerid);
         if (!container) {
             return;
