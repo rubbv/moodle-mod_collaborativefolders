@@ -1,6 +1,22 @@
 CHANGELOG
 =========
 
+v5.3-r7 (2026-12-07)
+------------------
+* Fix: the file tree picker and the current-access filter/auto-submit never
+  ran in the browser. Moodle's js_call_amd passes the config array's elements
+  as positional arguments (amd.init(a, b, ...)), but both AMD modules declared
+  init(cfg) - cfg was the first (string) argument, so every cfg.* property was
+  undefined and both modules returned silently. filepicker now takes
+  (formid, cmid, groupid, startindex, strings) and locates its tree container
+  via the .collabfolders-filetree element (the rendered QuickForm form carries
+  a random mform2_* id, so lookup by form id could never work); accessfilter
+  takes (containerid, strings).
+* Verified end-to-end in a real browser: the picker renders the folder tree
+  with per-row checkboxes and permission selects, and the permission selects
+  in the current-access table submit on change without a button click (folder
+  update runs the full file-share sync cascade).
+
 v5.3-r6 (2026-11-13)
 ------------------
 * Current-access list now only shows users that ACTUALLY hold an access (folder
