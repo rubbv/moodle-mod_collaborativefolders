@@ -26,8 +26,8 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'mod_collaborativefolders';
-$plugin->version = 2026120701;
-$plugin->release = 'v5.3-r6';
+$plugin->version = 2026120801;
+$plugin->release = 'v5.3-r8';
 $plugin->supported = [500, 503]; // Range: 5.0 - 5.3.
 $plugin->requires = 2025041400; // Requires Moodle 5.0+.
 $plugin->maturity = MATURITY_ALPHA;

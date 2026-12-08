@@ -1,6 +1,15 @@
 CHANGELOG
 =========
 
+v5.3-r8 (2026-12-08)
+------------------
+* Fix: the current-access list fell back to the permissions stored in the
+  link table when no direct OCS folder share existed, so a user whose direct
+  share had been removed (access left only via another student's re-share)
+  was still listed with the old permissions. The OCS listing is now the
+  single source of truth: without a direct folder share and without any
+  tracked file share a user is not listed at all.
+
 v5.3-r7 (2026-12-07)
 ------------------
 * Fix: the file tree picker and the current-access filter/auto-submit never
