@@ -1,6 +1,46 @@
 CHANGELOG
 =========
 
+v5.3-r10 (2026-12-08)
+------------------
+* Fix: US-4 downgrade of a student's re-shares now DELETES every re-share
+  that grants more than the student's new level and keeps the rest (verified
+  E2E: 31->15 keeps a file re-share at 3 and a sub-folder re-share at 15;
+  15->1 removes both). The previous PUT-clamp approach was impossible on NC
+  34: the system account may update a user's re-share via OCS PUT only while
+  the user still holds the share bit (bit 16), and delete+recreate as system
+  account would change the share's owner (uid_owner -> sysaccount), dropping
+  the item from the student's re-share list and breaking the widget's
+  management. Delete by id always works and leaves the student's remaining
+  re-shares untouched and still student-owned.
+* The re-share ADD form always stores ROOT (the folder) as the dedup anchor:
+  a re-submitted selection where the student already shares the folder is
+  reported as info ("already had access") without touching the existing
+  shares; items the student already re-shared are not re-created.
+* Fix: the US-3 file picker rows post their permission select values
+  correctly (index-based paths[INDEX]/perms[INDEX] pairing, also applied to
+  the teacher file picker endpoint for consistency).
+
+v5.3-r9 (2026-12-08)
+------------------
+* US-3 extension (file granularity, one combined re-share list): students can
+  re-share the collaborative folder AND single files/sub-folders inside it with
+  another student - the re-share form gained an item tree (lazy picker, student
+  view of the folder, sub-folders max read+write, files max read+write, the
+  share permission is never offered - one-level resharing stays binding), and
+  the student's re-shares are now shown as ONE list (item, recipient,
+  auto-submitting permission select incl. remove). The US-4 sync maintains
+  file/sub-folder re-shares as well: they are removed together with the
+  student's access, and on a downgrade every re-share granting more than the
+  new level is deleted while the rest stays (see v5.3-r10 for why this is
+  delete-based, not clamp-based, on NC 34).
+* Tracking records now store the item path (NULL = folder, column exists
+  since v5.3-r4) and the EFFECTIVE permissions NC granted (file shares are
+  clamped to max 3), so sync and display work from the local data.
+* Fix: students without live access (e.g. after the teacher removed their
+  share) no longer see the stale "already been shared" block with a dead
+  link - they get the name form again and can create a fresh share.
+
 v5.3-r8 (2026-12-08)
 ------------------
 * Fix: the current-access list fell back to the permissions stored in the

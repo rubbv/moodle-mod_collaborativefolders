@@ -128,7 +128,9 @@ class fileshare_form extends \moodleform {
             ['class' => 'custom-select custom-select-sm form-control form-control-sm d-inline-block']);
         return '<div class="form-check d-flex align-items-center mb-1 gap-2">'
             . html_writer::empty_tag('input', [
-                'type' => 'checkbox', 'name' => 'paths[]', 'value' => $isdir ? 'FOLDER' : 'ROOT',
+                // Indexed name (NOT paths[]): the server pairs paths[INDEX] with perms[INDEX]
+                // via the POST keys (the AMD tree rows use the same scheme, S30).
+                'type' => 'checkbox', 'name' => 'paths[' . $index . ']', 'value' => $isdir ? 'FOLDER' : 'ROOT',
                 'id' => $id, 'class' => 'form-check-input',
             ])
             . html_writer::label($label, $id, false, ['class' => 'form-check-label flex-grow-1'])

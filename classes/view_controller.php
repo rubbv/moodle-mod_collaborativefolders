@@ -224,7 +224,20 @@ class view_controller {
         foreach ($folderforms as $groupid => $form) {
             $link = $userclient->get_link($cm->id, $groupid, $USER->id);
             $group = $groupid === 0 ? toolbox::fake_course_group($cm->get_course()->shortname) : $statusinfo->groups[$groupid];
-            if (empty($link->link)) {
+            // S30: a stored link alone is not an access - if the incoming share of the
+            // folder is gone (e.g. the teacher removed the student's access), the old
+            // "already been shared" block with a dead link would render (stale link table).
+            // Treat that like "no share yet": show the name form so the student can create
+            // a fresh share (or see the access-revocation instead of a broken link).
+            $hasliveaccess = false;
+            if (!empty($link->link)) {
+                try {
+                    $hasliveaccess = $userclient->get_incoming_share() !== null;
+                } catch (\moodle_exception $e) {
+                    $hasliveaccess = false;
+                }
+            }
+            if (!$hasliveaccess) {
                 // User does not have a share yet; create it now.
                 // Show notice if there is a general problem with the system account (and skip form).
                 if (!$systemclientcanshare) {
@@ -406,12 +419,17 @@ class view_controller {
      * NC keeps a student's re-shares when the student's own share of the folder is changed or
      * removed, so the plugin maintains them via the system account (the owner of the folder,
      * which is allowed to delete/update those shares - verified on dev NC 34.0.5):
-     * - level 0 (access removed): all of the student's re-shares are deleted;
-     * - level below the share bit (1 read-only / 15 read+write): re-shares holding MORE
-     *   permissions than the student are deleted (NC 34 does not allow the folder owner to
-     *   update another user's re-share - OCS PUT returns 403 - and the student is no longer
-     *   allowed to re-share at all below the share bit, so deletion is the only consistent
-     *   state);
+     * - level 0 (access removed): ALL of the student's re-shares are deleted - the folder
+     *   re-share AND every file/sub-folder re-share (S30: file shares of the initiator never
+     *   become orphans, S25 P3, so a recipient would keep access via them);
+     * - level below the share bit (1 read-only / 15 read+write): every re-share that GRANTS
+     *   MORE than the student may now keep is deleted; re-shares granting no more than the new
+     *   level are kept (a file re-share at 3 stays when the student drops to 15, a sub-folder
+     *   re-share at 15 stays too). PUT-clamping is impossible on NC 34: the system account may
+     *   update a user's re-share via OCS PUT only while the user still holds the share bit
+     *   (bit 16), and delete+recreate as system account would change the share's owner
+     *   (uid_owner -> sysaccount), dropping it from the student's re-share list (S30, verified
+     *   dev NC 34.0.5);
      * - level with the share bit (31): the student's re-shares stay as the student chose them.
      * Failures of single shares do not abort the main operation; they are reported (the DB
      * records are kept so a later sync can retry).
@@ -447,24 +465,40 @@ class view_controller {
                 }
             }
         } else if ($permlevel < 16) {
-            // Downgrade re-shares that grant more than the student may keep.
+            // Downgrade: a re-share that GRANTS MORE than the student may now keep must go
+            // away; one that grants no more stays. S30 covers the folder re-share (path NULL)
+            // AND every file/sub-folder re-share (path set); the tracked permission is the
+            // NC-effective level at creation (files clamped to max 3, sub-folders 15, folder up
+            // to 31), so a simple compare is enough for all item types.
+            //
+            // Why DELETE and not clamp (PUT) or delete+recreate (both rejected after testing
+            // on dev NC 34.0.5):
+            //  - PUT: the system account (parent folder owner) may update a user's re-share via
+            //    OCS PUT ONLY while that user still holds the share bit (bit 16). Once the user
+            //    is bitless NC returns "Du darfst <item> nicht teilen" even for a downgrade -
+            //    so a clamp after the downgrade is impossible.
+            //  - delete + recreate as system account: works, but the recreated share is owned
+            //    by the system account (uid_owner/uid_initiator = sysaccount). The student's
+            //    re-share list (get_own_reshares, OCS reshares=true, which lists only shares
+            //    the student themselves initiated) then no longer shows it - the widget row and
+            //    its management (remove/change) would break.
+            // Deleting by id always succeeds (regardless of the bit) and leaves the student's
+            // remaining re-shares untouched and still student-owned, so the widget and manage
+            // mode keep working. A re-share that grants no more than the new level (e.g. a file
+            // re-share at 3 when the student drops to 15, or any re-share at 1) is legitimate
+            // and stays.
             foreach ($records as $record) {
                 if ((int)$record->permissions <= $permlevel) {
+                    // Grants no more than the student now holds: keep as-is.
                     continue;
                 }
                 try {
-                    $systemclient->update_share_permissions_by_id((int)$record->shareid, $permlevel);
-                    $DB->set_field('collaborativefolders_reshare', 'permissions', $permlevel, ['id' => $record->id]);
+                    $systemclient->delete_share_by_id((int)$record->shareid);
+                    $DB->delete_records('collaborativefolders_reshare', ['id' => $record->id]);
                 } catch (\moodle_exception $e) {
-                    // NC 34 (S22 finding): the folder owner may NOT update a user's re-share
-                    // (OCS PUT returns 403 "may not share"). Deleting it is the only consistent
-                    // state, because a student below the share bit cannot re-share it again.
-                    try {
-                        $systemclient->delete_share_by_id((int)$record->shareid);
-                        $DB->delete_records('collaborativefolders_reshare', ['id' => $record->id]);
-                    } catch (\moodle_exception $e2) {
-                        $failed++;
-                    }
+                    // Remote failure (e.g. share already gone): keep the record so the next
+                    // sync can retry; report the failure.
+                    $failed++;
                 }
             }
         }
@@ -548,29 +582,248 @@ class view_controller {
     }
 
     /**
-     * Heal a stale re-share (US-3 heal path, discovered in S20): when the OCS create of a new
-     * re-share returns status "ok" together with an EXISTING share that is not one of the user's
-     * own re-shares, that share is either (a) a live direct share of the recipient created by
-     * the teacher/system account, or (b) a STALE ORPHAN: the user's earlier re-share that NC
-     * kept as an unusable row after the user's own access was removed (NC does not cascade the
-     * removal of a user's share to their re-shares; the orphan then blocks new creates - OCS
-     * returns it instead of inserting, so the student would be stuck).
-     * Orphan recognition (all must hold): the share's permissions carry NO share bit (a live
-     * direct share of the teacher always carries the teacher's level, typically 31), and it is
-     * either tracked in the local re-share table (then it is ours by definition) or OLDER than
-     * the student's current incoming share (an orphan can only predate the re-grant; a direct
-     * share created by the teacher AFTER the re-grant is newer and stays untouched).
-     * On success the orphan is deleted by the system account (owner of the folder, verified
-     * able to delete such shares on dev NC 34.0.5) and the re-share is recreated by the
-     * student; the recreated share element is returned. Otherwise null is returned and the
-     * caller reports "already shared" info with the remote state untouched.
+     * Handle the re-share ADD form (S30 extension, file granularity): a student shares
+     * the collaborative folder and/or single files/sub-folders inside it with another
+     * student (ONE combined result list, the S30 design decision). The form posts the
+     * recipient plus parallel paths[]/perms[] arrays (RAW, not exported by the
+     * moodleform element list - the tree rows are built by the AMD picker). Everything
+     * else (folder name, the student's own access) is re-derived server-side.
+     *
+     * Rules (S23/S24/S25, binding): the whole folder (ROOT) is always part of the
+     * selection (a recipient without folder access could not reach nested items);
+     * permissions are capped per item type (folder/sub-folder max 15, file max 3 -
+     * NC clamps file permissions to 7 anyway, and the share bit is never offered).
+     *
+     * @param \cm_info $cm current coursemodule
+     * @param \context_module $context context of the current coursemodule
+     * @param user_folder_access $userclient connected client of the current user
+     * @param system_folder_access|null $systemclient connected system client (heal path)
+     */
+    public static function handle_reshare_add(
+        \cm_info $cm,
+        \context_module $context,
+        user_folder_access $userclient,
+        ?system_folder_access $systemclient = null
+    ) {
+        global $USER, $DB;
+
+        $groupid = (int)optional_param('groupid', 0, PARAM_INT);
+        $formkey = optional_param('formkey', '', PARAM_ALPHANUM);
+        if ($formkey !== 'new' || !$userclient->check_login()) {
+            return;
+        }
+        $nextpage = new \moodle_url('/mod/collaborativefolders/view.php#folder-' . $groupid, ['id' => $cm->id]);
+        require_sesskey();
+
+        // Re-derive the incoming share (stage 2 of the graceful degradation): the student
+        // must hold the folder share WITH the share permission (bit 16) to create re-shares.
+        $link = $userclient->get_link($cm->id, $groupid, $USER->id);
+        $incoming = $userclient->get_incoming_share();
+        if ($link === false || empty($link->link) || $incoming === null
+                || !(((int)$incoming->permissions & 16) === 16)) {
+            redirect($nextpage, get_string('reshare_no_access', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_ERROR);
+        }
+        $folderpath = ltrim((string)$incoming->path, '/');
+
+        // Recipient: NC username from the local link records only (never trusted from input).
+        $recipient = trim((string)optional_param('recipient', '', PARAM_RAW));
+        $allowed = \mod_collaborativefolders\toolbox::get_reshare_recipients($cm->id, $groupid, (int)$USER->id);
+        if ($recipient === '' || !in_array($recipient, $allowed, true)) {
+            redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_ERROR);
+        }
+
+        // Items: parallel paths[INDEX]/perms[INDEX] - the POST keys pair each selected path
+        // with its permission level (unchecked rows post no paths[INDEX] key). ROOT = the
+        // whole folder, required (a recipient without folder access could not reach nested
+        // items).
+        $pathsraw = optional_param_array('paths', [], PARAM_RAW);
+        $perms = optional_param_array('perms', [], PARAM_INT);
+        $paths = [];
+        foreach ($pathsraw as $idx => $p) {
+            $p = trim((string)$p);
+            if ($p !== '') {
+                $paths[(int)$idx] = [$p, (int)($perms[(int)$idx] ?? 1)];
+            }
+        }
+        if (!$paths) {
+            redirect($nextpage, get_string('reshare_folderrequired', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_ERROR);
+        }
+        $hasroot = false;
+        foreach ($paths as [$p, $q]) {
+            if ($p === 'ROOT') {
+                $hasroot = true;
+                continue;
+            }
+            // Traversal guard: item paths are folder-relative, no empty/./.. segments.
+            foreach (explode('/', $p) as $segment) {
+                if ($segment === '' || $segment === '.' || $segment === '..') {
+                    redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
+                        null, \core\output\notification::NOTIFY_ERROR);
+                }
+            }
+        }
+        if (!$hasroot) {
+            // Without folder access nested items are unreachable for the recipient; refuse
+            // the selection instead of creating shares that grant nothing usable.
+            redirect($nextpage, get_string('reshare_folderrequired', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_ERROR);
+        }
+
+        $applied = 0;
+        $skipped = 0;
+        $failed = 0;
+        // One listing per submission: the student's own re-shares (dedup + heal detection).
+        $ownbyid = [];
+        foreach ($userclient->get_own_reshares() as $own) {
+            $ownbyid[(int)$own->id] = $own;
+        }
+
+        foreach ($paths as $item) {
+            [$relpath, $perm] = $item;
+            $isfile = ($relpath !== 'ROOT') && self::is_reshare_file_path($userclient, $folderpath, $relpath);
+            // Cap per item type (US-3 one-level rule: the share bit is never granted).
+            $max = $isfile ? 3 : \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ_WRITE;
+            if ($perm < 1 || $perm > $max) {
+                $perm = $isfile ? 1 : $max;
+            }
+            try {
+                $ocsitempath = ($relpath === 'ROOT') ? $folderpath : $folderpath . '/' . $relpath;
+                $created = $userclient->create_reshare($ocsitempath, $recipient, $perm);
+            } catch (\moodle_exception $e) {
+                // Stage 3: the remote refused this item (403 cap exceeded, path gone, ...).
+                $failed++;
+                continue;
+            }
+            // NC 34 dedup: if the recipient already holds a share of this exact item, the
+            // OCS create returns that EXISTING share without inserting (old stime). Three
+            // cases: (1) the returned share is one of this student's OWN re-shares (from the
+            // pre-listing) - it is already valid, nothing to do; (2) it is the recipient's
+            // LIVE DIRECT share of the teacher/system account (folder items always carry bit
+            // 16) - nothing to create or heal: skip; (3) for FILE/sub-folder items the
+            // returned share may be a STALE ORPHAN of this student's earlier re-share (no
+            // bit 16, either tracked or older than the student's incoming share): heal it
+            // (delete + recreate).
+            if ((int)$created->stime < time() - 60) {
+                if (isset($ownbyid[(int)$created->id])) {
+                    // Already shared (valid, own): nothing new to create.
+                    $skipped++;
+                    continue;
+                }
+                $isroot = ($relpath === 'ROOT');
+                $healed = null;
+                if (!$isroot && !((int)$created->permissions & 16)) {
+                    $healed = self::heal_stale_reshare($cm, $groupid, (int)$USER->id, $folderpath, $relpath,
+                        $recipient, $perm, $userclient, $systemclient, $created, $incoming);
+                }
+                if ($healed !== null) {
+                    $created = $healed;
+                } else {
+                    $skipped++;
+                    continue;
+                }
+            }
+            $ownbyid[(int)$created->id] = $created;
+            // Track with the EFFECTIVE permissions NC actually granted (file shares are
+            // clamped to max 3, so the stored value must come from the share element, not
+            // the requested level - S30 finding). ROOT is stored as the folder itself ('' → NULL).
+            $trackpath = ($relpath === 'ROOT') ? '' : $relpath;
+            self::store_reshare_record($cm->id, $groupid, (int)$USER->id, $recipient,
+                (int)$created->id, (int)$created->permissions, $trackpath);
+            \mod_collaborativefolders\event\share_permissions_changed::create([
+                'context' => $context,
+                'objectid' => $cm->instance,
+                'other' => [
+                    'cmid' => $cm->id,
+                    'groupid' => $groupid,
+                    'username' => $recipient,
+                    'permissions' => (int)$created->permissions,
+                    'action' => 'reshare_create',
+                    'path' => $relpath,
+                ],
+            ])->trigger();
+            $applied++;
+        }
+
+        if ($applied > 0 && $failed === 0 && $skipped === 0) {
+            redirect($nextpage, get_string('reshare_added_done', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_SUCCESS);
+        } else if ($applied > 0 && $failed === 0) {
+            // New items were created, but some were already shared (dedup) - no error.
+            redirect($nextpage, get_string('reshare_added_some', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_INFO);
+        } else if ($applied > 0) {
+            redirect($nextpage, get_string('reshare_added_partial', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_WARNING);
+        } else if ($skipped > 0) {
+            redirect($nextpage, get_string('reshare_already_shared', 'mod_collaborativefolders'),
+                null, \core\output\notification::NOTIFY_INFO);
+        }
+        redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
+            null, \core\output\notification::NOTIFY_ERROR);
+    }
+
+    /**
+     * Decide whether a re-share item path (folder-relative) points at a FILE (vs a
+     * sub-folder), using the student's own WebDAV view (the picker only offers what
+     * the student can see). Falls back to "file" when the item cannot be listed
+     * (renamed/deleted in the meantime): the file cap (max 3) is the safer side.
+     *
+     * @param user_folder_access $userclient The student's client.
+     * @param string $folderpath Actual NC folder name in the student's home.
+     * @param string $relpath Folder-relative item path.
+     * @return bool True if the item is a file.
+     */
+    private static function is_reshare_file_path(user_folder_access $userclient, string $folderpath, string $relpath): bool {
+        try {
+            $parent = dirname($relpath);
+            // dirname() of a top-level item is '.' - list the folder itself then.
+            $listpath = ($parent === '.') ? $folderpath : rtrim($folderpath, '/') . '/' . $parent;
+            $children = $userclient->list_folder_tree($listpath, 1000, false);
+        } catch (\moodle_exception $e) {
+            return true;
+        }
+        $name = basename($relpath);
+        foreach ($children as $node) {
+            if ($node['name'] === $name) {
+                return !$node['isdir'];
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Heal a stale re-share (US-3 heal path, discovered in S20; extended to file
+     * granularity in S30): when the OCS create of a new re-share returns status "ok"
+     * together with an EXISTING share that is not one of the user's own re-shares,
+     * that share is either (a) a live direct share of the recipient created by the
+     * teacher/system account, or (b) a STALE ORPHAN: the user's earlier re-share of
+     * the SAME item that NC kept as an unusable row after the user's own access was
+     * removed (NC does not cascade the removal of a user's share to their re-shares;
+     * the orphan then blocks new creates - OCS returns it instead of inserting).
+     * Orphan recognition (all must hold): the share's permissions carry NO share bit
+     * (a live direct share of the teacher always carries the teacher's level, typically
+     * 31 for folders; direct file shares of the teacher are 1/3, also without the share
+     * bit - disambiguated by the tracking table and the stime check below), and it is
+     * either tracked in the local re-share table (same recipient AND same item path, then
+     * it is ours by definition) or OLDER than the student's current incoming share (an
+     * orphan can only predate the re-grant; a direct share created by the teacher AFTER
+     * the re-grant is newer and stays untouched).
+     * On success the orphan is deleted by the system account (owner of the folder,
+     * verified able to delete such shares on dev NC 34.0.5) and the re-share is
+     * recreated by the student; the recreated share element is returned. Otherwise
+     * null is returned and the caller reports "already shared" info with the remote
+     * state untouched.
      *
      * @param \cm_info $cm Course module.
      * @param int $groupid Group ID (0 = course folder).
      * @param int $userid Moodle user id of the acting student.
      * @param string $folderpath Actual NC folder name in the user's home.
+     * @param string $relpath Folder-relative item path ('' = the folder itself).
      * @param string $recipient NC username of the re-share recipient.
-     * @param int $permlevel Requested permissions bitmask (1 or 15).
+     * @param int $permlevel Requested permissions bitmask (1/3/15).
      * @param user_folder_access $userclient The student's client.
      * @param system_folder_access|null $systemclient System client (or null if not connected).
      * @param \SimpleXMLElement $created The share element returned by the OCS create call.
@@ -578,7 +831,7 @@ class view_controller {
      * @return \SimpleXMLElement|null The recreated share element, or null if not a healable orphan.
      */
     private static function heal_stale_reshare(\cm_info $cm, int $groupid, int $userid, string $folderpath,
-            string $recipient, int $permlevel, user_folder_access $userclient,
+            string $relpath, string $recipient, int $permlevel, user_folder_access $userclient,
             ?system_folder_access $systemclient, \SimpleXMLElement $created,
             \SimpleXMLElement $incoming): ?\SimpleXMLElement {
         global $DB;
@@ -586,25 +839,29 @@ class view_controller {
             return null;
         }
         $orphanid = (int)$created->id;
-        // A live direct share of the teacher/system account always carries the share bit;
-        // only a re-share of a student could hold a level without it. Never touch share-bit shares.
+        // A live direct FOLDER share of the teacher/system account always carries the share
+        // bit; a student re-share of the folder never does. Direct FILE shares of the
+        // teacher (1/3) also lack the share bit, so the tracking/stime checks decide for files.
         if ((int)$created->permissions & 16) {
             return null;
         }
-        $tracked = $DB->get_record('collaborativefolders_reshare', [
-            'cmid' => $cm->id,
-            'groupid' => $groupid,
-            'userid' => $userid,
-            'recipient' => $recipient,
-        ]);
+        $tracked = $DB->get_record_sql(
+            'SELECT * FROM {collaborativefolders_reshare}
+             WHERE cmid = :cmid AND groupid = :groupid AND userid = :userid AND recipient = :recipient'
+            . ($relpath === '' ? ' AND path IS NULL' : ' AND path = :path'),
+            $relpath === ''
+                ? ['cmid' => $cm->id, 'groupid' => $groupid, 'userid' => $userid, 'recipient' => $recipient]
+                : ['cmid' => $cm->id, 'groupid' => $groupid, 'userid' => $userid, 'recipient' => $recipient, 'path' => $relpath]
+        );
         if (!$tracked && (int)$created->stime >= (int)$incoming->stime) {
             return null;
         }
+        $ocsitempath = ($relpath === '') ? $folderpath : $folderpath . '/' . $relpath;
         try {
             $systemclient->delete_share_by_id($orphanid);
-            $created = $userclient->create_reshare($folderpath, $recipient, $permlevel);
+            $created = $userclient->create_reshare($ocsitempath, $recipient, $permlevel);
             // Verify the create really inserted a new share of the user (not deduped again).
-            foreach ($userclient->get_reshares($folderpath) as $reshare) {
+            foreach ($userclient->get_own_reshares() as $reshare) {
                 if ((int)$reshare->id === (int)$created->id) {
                     return $created;
                 }
@@ -620,24 +877,34 @@ class view_controller {
     /**
      * Store (or update) the tracking record of a student re-share (used by the US-4 sync and
      * the US-3 heal path; the NC OCS listing does not expose the initiator of a share).
+     * One row per (student, recipient, ITEM): the same recipient may hold the folder re-share
+     * AND file re-shares of the same student (S30 combined list, dedup key includes path;
+     * NULL path = the folder itself, legacy rows from before S30).
      *
      * @param int $cmid Course module ID.
      * @param int $groupid Group ID (0 = course folder).
      * @param int $userid Moodle user id of the student who created the re-share.
      * @param string $recipient NC username of the re-share recipient.
      * @param int $shareid NC share id of the re-share.
-     * @param int $permissions Permissions bitmask of the re-share.
+     * @param int $permissions Effective permissions bitmask of the re-share (as granted by NC).
+     * @param string|null $path Folder-relative item path ('' = the folder itself).
      * @return int Id of the tracking record.
      */
     private static function store_reshare_record(int $cmid, int $groupid, int $userid, string $recipient,
-            int $shareid, int $permissions): int {
+            int $shareid, int $permissions, ?string $path = ''): int {
         global $DB;
-        $record = $DB->get_record('collaborativefolders_reshare', [
-            'cmid' => $cmid,
-            'groupid' => $groupid,
-            'userid' => $userid,
-            'recipient' => $recipient,
-        ]);
+        $path = ($path === null || $path === '') ? null : $path;
+        // NULL-safe dedup lookup ('path = :param' with a NULL parameter would never match).
+        $sql = 'SELECT * FROM {collaborativefolders_reshare}
+                WHERE cmid = :cmid AND groupid = :groupid AND userid = :userid AND recipient = :recipient';
+        $params = ['cmid' => $cmid, 'groupid' => $groupid, 'userid' => $userid, 'recipient' => $recipient];
+        if ($path === null) {
+            $sql .= ' AND path IS NULL';
+        } else {
+            $sql .= ' AND path = :path';
+            $params['path'] = $path;
+        }
+        $record = $DB->get_record_sql($sql, $params);
         $data = (object)[
             'cmid' => $cmid,
             'groupid' => $groupid,
@@ -645,9 +912,11 @@ class view_controller {
             'recipient' => $recipient,
             'shareid' => $shareid,
             'permissions' => $permissions,
+            'path' => $path,
         ];
         if ($record) {
-            // Same recipient re-shared (e.g. after a heal): replace the tracked share id.
+            // Same recipient + same item re-shared (e.g. after a heal): replace the tracked
+            // share id and the effective permissions.
             $data->id = $record->id;
             $DB->update_record('collaborativefolders_reshare', $data);
             return (int)$record->id;
@@ -711,6 +980,13 @@ class view_controller {
         if (!$form->is_submitted()) {
             return;
         }
+        // The ADD form (formkey 'new', S30 file granularity: parallel paths[]/perms[]
+        // posted by the AMD picker, not by the moodleform element list) is handled by a
+        // dedicated entry point that posts to reshare.php (US-4 fileshare.php pattern).
+        if ($shareid === 0) {
+            self::handle_reshare_add($cm, $context, $userclient, $systemclient);
+            return;
+        }
         // The form posts a hidden sesskey field (see permissions_form::definition()); verify it so
         // the form cannot be submitted/replayed without a fresh session token.
         // NOTE: use require_sesskey(), NOT confirm_sesskey(): in Moodle 5.3 confirm_sesskey()
@@ -736,21 +1012,23 @@ class view_controller {
             redirect($nextpage, get_string('reshare_no_access', 'mod_collaborativefolders'),
                 null, \core\output\notification::NOTIFY_ERROR);
         }
-        // The share permission (bit 16) is required to CREATE new re-shares or CHANGE existing
-        // ones; removing an existing re-share is always allowed (manage mode, see renderer).
+        // Removing an existing re-share is always allowed (manage mode, see renderer);
+        // changing it needs the share permission (bit 16).
         if (!((int)$incoming->permissions & 16)
-                && !($shareid > 0 && (int)$fromform->permissions === \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_DELETED)) {
+                && (int)$fromform->permissions !== \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_DELETED) {
             redirect($nextpage, get_string('reshare_no_access', 'mod_collaborativefolders'),
                 null, \core\output\notification::NOTIFY_ERROR);
         }
-        $folderpath = ltrim((string)$incoming->path, '/');
 
         try {
             if ($shareid > 0) {
-                // Manage an existing re-share: it must belong to this user and this folder.
+                // Manage an existing re-share (folder OR file/sub-folder, S30 combined list):
+                // it must belong to this user. The item type is re-derived from the tracking
+                // record (never trusted from the form).
                 $isownshare = false;
                 $recipusername = '';
-                foreach ($userclient->get_reshares($folderpath) as $reshare) {
+                $trackedpath = null;
+                foreach ($userclient->get_own_reshares() as $reshare) {
                     if ((int)$reshare->id === $shareid) {
                         $isownshare = true;
                         $recipusername = (string)$reshare->share_with;
@@ -761,53 +1039,36 @@ class view_controller {
                     redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
                         null, \core\output\notification::NOTIFY_ERROR);
                 }
+                global $DB;
+                $tracked = $DB->get_record('collaborativefolders_reshare', [
+                    'cmid' => $cm->id, 'groupid' => $groupid, 'userid' => $USER->id, 'shareid' => $shareid,
+                ]);
+                if ($tracked) {
+                    $trackedpath = $tracked->path;
+                }
+                $isfile = ($trackedpath !== null && $trackedpath !== '');
                 $permlevel = (int)$fromform->permissions;
                 if ($permlevel === \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_DELETED) {
                     $userclient->delete_reshare($shareid);
-                } else if ($permlevel !== \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ
-                        && $permlevel !== \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ_WRITE) {
-                    redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
-                        null, \core\output\notification::NOTIFY_ERROR);
                 } else {
+                    // Permission levels per item type (one-level rule: no share bit; NC clamps
+                    // file permissions to max 3 anyway - S25 P1).
+                    if ($isfile) {
+                        if (!in_array($permlevel, [1, 3], true)) {
+                            redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
+                                null, \core\output\notification::NOTIFY_ERROR);
+                        }
+                    } else if (!in_array($permlevel, [1, 15], true)) {
+                        redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
+                            null, \core\output\notification::NOTIFY_ERROR);
+                    }
                     $userclient->update_reshare_permissions($shareid, $permlevel);
                 }
             } else {
-                // New re-share with another user.
-                $recipient = trim((string)$fromform->recipient);
-                $permlevel = (int)$fromform->permissions;
-                if ($recipient === '' || $permlevel < 1
-                        || $permlevel > \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_READ_WRITE) {
-                    redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
-                        null, \core\output\notification::NOTIFY_ERROR);
-                }
-                $created = $userclient->create_reshare($folderpath, $recipient, $permlevel);
-                // NC 34: if the recipient already has (direct) access to the folder, the OCS
-                // create returns status "ok" together with that EXISTING share (initiated by the
-                // system account) and does NOT create a new one - no DB entry, nothing we can
-                // manage afterwards. Detect this (the returned id is not among our own re-shares)
-                // and either heal (stale orphan) or report it as info.
-                $ownids = [];
-                foreach ($userclient->get_reshares($folderpath) as $reshare) {
-                    $ownids[(int)$reshare->id] = true;
-                }
-                if (!isset($ownids[(int)$created->id])) {
-                    $healed = self::heal_stale_reshare($cm, $groupid, (int)$USER->id, $folderpath, $recipient,
-                        $permlevel, $userclient, $systemclient, $created, $incoming);
-                    if ($healed !== null) {
-                        // The stale share was removed and the re-share recreated: continue with
-                        // the success path (store DB record, event, success notification).
-                        $created = $healed;
-                    } else {
-                        // The recipient genuinely has (live) access via a direct share of the
-                        // teacher/system account: report as info, don't touch the remote state.
-                        redirect($nextpage, get_string('reshare_already_shared', 'mod_collaborativefolders'),
-                            null, \core\output\notification::NOTIFY_INFO);
-                    }
-                }
-                // Success (created normally or after a heal): store the re-share in the tracking
-                // table (the US-4 sync and the heal path depend on it).
-                self::store_reshare_record($cm->id, $groupid, (int)$USER->id, $recipient,
-                    (int)$created->id, $permlevel);
+                // Unreachable: the add form (shareid 0) is handled by handle_reshare_add()
+                // (S30). Kept as a safe refusal in case the flow ever changes.
+                redirect($nextpage, get_string('reshare_failed', 'mod_collaborativefolders'),
+                    null, \core\output\notification::NOTIFY_ERROR);
             }
         } catch (share_failed_exception $e) {
             // Stage 3 of the graceful degradation: the remote system refused (e.g. no resharing
@@ -825,32 +1086,26 @@ class view_controller {
             'other' => [
                 'cmid' => $cm->id,
                 'groupid' => $groupid,
-                'username' => $shareid > 0 ? $recipusername : $recipient,
+                'username' => $recipusername,
                 'permissions' => $permlevel,
-                'action' => $shareid > 0
-                    ? ($permlevel === \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_DELETED
-                        ? 'reshare_delete' : 'reshare_update')
-                    : 'reshare_create',
+                'action' => ($permlevel === \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_DELETED
+                    ? 'reshare_delete' : 'reshare_update'),
+                'path' => $trackedpath,
             ],
         ])->trigger();
 
-        if ($shareid > 0) {
-            if ($permlevel === 0) {
-                // Forget the tracked re-share; the remote share is gone.
-                global $DB;
-                $DB->delete_records('collaborativefolders_reshare',
-                    ['shareid' => $shareid, 'userid' => $USER->id, 'cmid' => $cm->id, 'groupid' => $groupid]);
-                redirect($nextpage, get_string('reshare_deleted_done', 'mod_collaborativefolders'),
-                    null, \core\output\notification::NOTIFY_SUCCESS);
-            }
-            // Keep the tracked permission level up to date.
-            global $DB;
-            $DB->set_field('collaborativefolders_reshare', 'permissions', $permlevel,
+        if ($permlevel === 0) {
+            // Forget the tracked re-share; the remote share is gone.
+            $DB->delete_records('collaborativefolders_reshare',
                 ['shareid' => $shareid, 'userid' => $USER->id, 'cmid' => $cm->id, 'groupid' => $groupid]);
-            redirect($nextpage, get_string('reshare_updated_done', 'mod_collaborativefolders'),
+            redirect($nextpage, get_string('reshare_deleted_done', 'mod_collaborativefolders'),
                 null, \core\output\notification::NOTIFY_SUCCESS);
         }
-        redirect($nextpage, get_string('reshare_added_done', 'mod_collaborativefolders'),
+        // Keep the tracked permission level up to date (the effective level NC granted;
+        // for file re-shares NC may clamp below the requested level - S30 finding).
+        $DB->set_field('collaborativefolders_reshare', 'permissions', $permlevel,
+            ['shareid' => $shareid, 'userid' => $USER->id, 'cmid' => $cm->id, 'groupid' => $groupid]);
+        redirect($nextpage, get_string('reshare_updated_done', 'mod_collaborativefolders'),
             null, \core\output\notification::NOTIFY_SUCCESS);
     }
 

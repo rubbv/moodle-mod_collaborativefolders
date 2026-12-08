@@ -73,19 +73,32 @@ if ($groupid !== 0) {
 
 if ($action === 'add') {
     // The grant form submits Moodle user ids (core autocomplete multi-select); the NC
-    // username is resolved from the link record, never taken from client input.
+    // username is resolved from the link record, never taken from client input. Items are
+    // posted as paths[INDEX]/perms[INDEX] pairs - the POST keys pair each selected path
+    // with its permission level (unchecked rows post no key).
     $userids = array_values(array_filter(array_map('intval',
         optional_param_array('userids', [], PARAM_INT)), fn($u) => $u > 0));
-    $paths = array_values(array_filter(array_map('trim', optional_param_array('paths', [], PARAM_RAW)),
-        fn($p) => $p !== ''));
+    $pathsraw = optional_param_array('paths', [], PARAM_RAW);
     $perms = optional_param_array('perms', [], PARAM_INT);
-
+    $paths = [];
+    foreach ($pathsraw as $idx => $p) {
+        $p = trim((string)$p);
+        if ($p !== '') {
+            $paths[(int)$idx] = [$p, (int)($perms[(int)$idx] ?? 1)];
+        }
+    }
     if (!$userids || !$paths) {
         $fail('fileshare_noselection');
     }
     // Granting access to users always includes the folder itself (NC permissions are the
     // UNION of all shares, so file entries would be meaningless without a folder share).
-    if (!in_array('ROOT', $paths, true)) {
+    $hasroot = false;
+    foreach ($paths as $item) {
+        if ($item[0] === 'ROOT') {
+            $hasroot = true;
+        }
+    }
+    if (!$hasroot) {
         $fail('fileshare_folderrequired');
     }
 
@@ -101,8 +114,8 @@ if ($action === 'add') {
             continue;
         }
         $username = (string)$linkrec->owncloudusername;
-        foreach ($paths as $i => $relpath) {
-            $perm = (int)($perms[$i] ?? 1);
+        foreach ($paths as $item) {
+            [$relpath, $perm] = $item;
             if (!in_array($perm, [1, 3, 15, 31], true)) {
                 $perm = 1;
             }

@@ -465,7 +465,7 @@ class renderer extends plugin_renderer_base {
      * @return string Rendered widget (or empty string)
      */
     private function output_reshare_widget($group, int $cmid, bool $isteacher, ?user_folder_access $userclient): string {
-        global $USER;
+        global $USER, $DB;
 
         if ($isteacher || $userclient === null || !$userclient->check_login()) {
             return '';
@@ -486,21 +486,78 @@ class renderer extends plugin_renderer_base {
         }
         $canreshare = !!(((int)$incoming->permissions & 16) === 16);
         $folderpath = ltrim((string)$incoming->path, '/');
+        $folderdisplay = basename($folderpath);
 
-        $reshares = [];
+        // ONE combined list (S30): all of the user's own re-shares of the folder AND of
+        // files/sub-folders inside it (get_shares?reshares=true lists exactly the shares
+        // initiated by the current user; the incoming share is not included). Rows are
+        // enriched with the tracking data (the remote path of a file re-share is NOT
+        // folder-relative - e.g. a file re-share shows as just the file name - so the
+        // display path comes from the tracking table when available).
+        $rows = [];
         try {
-            foreach ($userclient->get_reshares($folderpath) as $share) {
-                $reshares[] = [
-                    'username' => (string)$share->share_with,
+            $shares = $userclient->get_own_reshares();
+            // Only re-shares of THIS folder (or items inside it) belong to this widget.
+            $prefix = $folderpath . '/';
+            $tracked = $DB->get_records('collaborativefolders_reshare', [
+                'cmid' => $cmid, 'groupid' => $group->id, 'userid' => (int)$USER->id,
+            ]);
+            $trackedbyshareid = [];
+            foreach ($tracked as $t) {
+                $trackedbyshareid[(int)$t->shareid] = $t;
+            }
+            foreach ($shares as $share) {
+                $remoteitem = ltrim((string)$share->path, '/');
+                $isfile = ((string)$share->item_type === 'file');
+                if ($isfile) {
+                    // NOTE (verified on NC 34): a FILE re-share's remote path is relative to
+                    // the file's PARENT folder ('test_d.txt', not 'mod_collaborativefolders/
+                    // test_d.txt'), so it cannot be recognised from the path alone. File
+                    // re-shares belong here only when tracked (plugin-created).
+                    if (!isset($trackedbyshareid[(int)$share->id])) {
+                        continue;
+                    }
+                } else if ($remoteitem !== $folderpath && strpos($remoteitem, $prefix) !== 0) {
+                    // Folder re-share of something outside this widget (or an unrelated
+                    // folder): not shown here.
+                    continue;
+                }
+                $t = $trackedbyshareid[(int)$share->id] ?? null;
+                if ($t !== null) {
+                    $display = ($t->path === null || $t->path === '') ? $folderdisplay : (string)$t->path;
+                } else if ($remoteitem === $folderpath) {
+                    $display = $folderdisplay;
+                } else {
+                    // Untracked sub-folder re-share: show the remote name.
+                    $display = basename($remoteitem);
+                }
+                $rows[] = [
+                    'rowid' => 'cfr' . substr(md5((int)$share->id . '|' . $cmid . '|' . $group->id), 0, 8),
+                    'shareid' => (int)$share->id,
+                    'display' => $display,
+                    'isfile' => $isfile,
+                    'fullname' => ((string)$share->displayname_with) !== ''
+                        ? (string)$share->displayname_with
+                        : (string)$share->share_with,
                     'permissions' => (int)$share->permissions,
                     'manage' => $canreshare,
-                    'form' => $this->render_reshare_form_html($cmid, $group->id, $folderpath,
-                        's' . $share->id, (int)$share->id, (int)$share->permissions, [], $canreshare),
+                    'form' => $this->render_reshare_manage_select($cmid, $group->id, (int)$share->id,
+                        (int)$share->permissions, $isfile, $canreshare),
                 ];
             }
         } catch (\moodle_exception $e) {
             // Listing failed (transient remote error): show the add form only.
         }
+        usort($rows, static fn($a, $b) => strcmp((string)$a['display'], (string)$b['display']));
+
+        // Client-side name filter + auto-submit wiring for the combined re-share list
+        // (same pattern as the US-4 access widget; large courses: several re-share rows).
+        $this->page->requires->js_call_amd('mod_collaborativefolders/accessfilter', 'initreshare', [
+            'containerid' => 'collabfolders-reshare',
+            'strings' => [
+                'filternone' => get_string('access_filternone', 'mod_collaborativefolders'),
+            ],
+        ]);
 
         // Recipients for the add form: the NC usernames of the other students that already have
         // access to this folder (from the local link records). The NC user directory is only
@@ -511,10 +568,73 @@ class renderer extends plugin_renderer_base {
 
         return $this->render_from_template('mod_collaborativefolders/reshare', [
             'canreshare' => $canreshare,
-            'reshares' => $reshares,
+            'rows' => $rows,
+            'hasrows' => !empty($rows),
+            'rowcount' => count($rows),
             'addform' => $canreshare ? $this->render_reshare_form_html($cmid, $group->id, $folderpath, 'new', 0,
                 0, $recipients) : '',
         ]);
+    }
+
+    /**
+     * Render the auto-submitting permission select of ONE row of the combined re-share
+     * list (same pattern as the US-4 current-access table: 0 = "remove access", any
+     * other value updates; the filter JS wires change -> submit on the form).
+     *
+     * @param int $cmid Course module ID.
+     * @param int $groupid Group ID (0 = course folder).
+     * @param int $shareid NC share id of the re-share.
+     * @param int $current Current permissions of the re-share.
+     * @param bool $isfile File (1/3) or folder/sub-folder (1/15) re-share.
+     * @param bool $canreshare Manage mode: false = only "Remove access" offered.
+     * @return string Rendered <form> containing the auto-submitting select (HTML).
+     */
+    private function render_reshare_manage_select(int $cmid, int $groupid, int $shareid, int $current,
+            bool $isfile, bool $canreshare): string {
+        $formkey = 's' . $shareid;
+        $action = new \moodle_url('/mod/collaborativefolders/view.php', [
+            'id' => $cmid,
+            'groupid' => $groupid,
+            'formkey' => $formkey,
+            'shareid' => $shareid,
+        ]);
+        $permoptions = [];
+        if ($canreshare) {
+            if ($isfile) {
+                $permoptions = [
+                    1 => get_string('permissions_readonly', 'mod_collaborativefolders'),
+                    3 => get_string('permissions_readwrite', 'mod_collaborativefolders'),
+                ];
+            } else {
+                $permoptions = [
+                    15 => get_string('permissions_readwrite', 'mod_collaborativefolders'),
+                    1 => get_string('permissions_readonly', 'mod_collaborativefolders'),
+                ];
+            }
+            // Keep a non-standard live value selectable (rendered as its raw label).
+            if (!array_key_exists($current, $permoptions) && $current !== 0) {
+                $permoptions[$current] = (string)$current;
+            }
+        }
+        $permoptions[0] = get_string('fileshare_removeaccess', 'mod_collaborativefolders');
+        $selected = $canreshare ? $current : 0;
+        // The select posts the moodleform protocol of the matching manage form (the same
+        // QuickForm is re-instantiated server-side in handle_reshare_submission): the form
+        // marker (_qf__) plus the hidden fields and the 'permissions' value.
+        $identifier = 'mod_collaborativefolders_reshare_' . $groupid . '_' . $formkey;
+        $html = \core\output\html_writer::empty_tag('input', ['type' => 'hidden', 'name' => '_qf__' . $identifier, 'value' => '1']);
+        $html .= \core\output\html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'groupid', 'value' => (string)$groupid]);
+        $html .= \core\output\html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'formkey', 'value' => $formkey]);
+        $html .= \core\output\html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'shareid', 'value' => (string)$shareid]);
+        $html .= \core\output\html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
+        $html .= \core\output\html_writer::select($permoptions, 'permissions', $selected, false,
+            ['class' => 'form-select form-select-sm w-auto cf-permselect']);
+        return \core\output\html_writer::start_tag('form', [
+            'method' => 'post',
+            'action' => $action->out(false),
+            'class' => 'd-inline',
+            'data-autosubmit' => '1',
+        ]) . $html . \core\output\html_writer::end_tag('form');
     }
 
     /**
@@ -532,12 +652,22 @@ class renderer extends plugin_renderer_base {
      */
     private function render_reshare_form_html(int $cmid, int $groupid, string $folderpath, string $formkey,
             int $shareid, int $currentpermissions, array $recipients = [], bool $canreshare = true): string {
-        $formaction = new \moodle_url('/mod/collaborativefolders/view.php', [
-            'id' => $cmid,
-            'groupid' => $groupid,
-            'formkey' => $formkey,
-            'shareid' => $shareid,
-        ]);
+        // The ADD form posts to reshare.php (the paths[]/perms[] tree rows are not part of
+        // the moodleform element list); manage forms post back to view.php as before.
+        if ($shareid === 0) {
+            $formaction = new \moodle_url('/mod/collaborativefolders/reshare.php', [
+                'id' => $cmid,
+                'groupid' => $groupid,
+                'formkey' => $formkey,
+            ]);
+        } else {
+            $formaction = new \moodle_url('/mod/collaborativefolders/view.php', [
+                'id' => $cmid,
+                'groupid' => $groupid,
+                'formkey' => $formkey,
+                'shareid' => $shareid,
+            ]);
+        }
         $form = new reshare_form($formaction, [
             'cmid' => $cmid,
             'groupid' => $groupid,

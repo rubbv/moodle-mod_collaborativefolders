@@ -168,6 +168,20 @@ class user_folder_access {
     }
 
     /**
+     * Memo for get_incoming_share(): the page renders several widgets (folder info
+     * block, re-share list, re-share form) that all need the same incoming share;
+     * caching it avoids several identical OCS calls per page load.
+     * @var bool
+     */
+    private $incoming_loaded = false;
+
+    /**
+     * Memoised incoming share result (see $incoming_loaded).
+     * @var \SimpleXMLElement|null
+     */
+    private $incoming_cached = null;
+
+    /**
      * Get the incoming share (from the system account) of the current user's collaborative folder.
      * The share's 'path' element is the NC folder name RELATIVE TO THE USER'S HOME and is the
      * exact value that must be used as the OCS 'path' parameter for re-shares (a leading '/'
@@ -178,6 +192,9 @@ class user_folder_access {
      * @return \SimpleXMLElement|null The incoming share element (or null if none found - stage 2 check fails).
      */
     public function get_incoming_share(): ?\SimpleXMLElement {
+        if ($this->incoming_loaded) {
+            return $this->incoming_cached;
+        }
         try {
             // 'shared_with_me' must be true - it lists the shares the CURRENT user received, i.e.
             // the incoming share of the collaborative folder created by the system account.
@@ -189,6 +206,8 @@ class user_folder_access {
         } catch (share_failed_exception $e) {
             // No such folder or remote error: treat as "no incoming share found"
             // (stage 2 check fails, widget stays hidden).
+            $this->incoming_loaded = true;
+            $this->incoming_cached = null;
             return null;
         }
         $username = $this->get_username();
@@ -199,12 +218,16 @@ class user_folder_access {
             }
             // Prefer shares addressed to the current user.
             if ((string)$share->share_with === $username) {
+                $this->incoming_loaded = true;
+                $this->incoming_cached = $share;
                 return $share;
             }
             $candidates[] = $share;
         }
         // Fallback: exactly one incoming folder share (some setups omit 'share_with').
-        return count($candidates) === 1 ? $candidates[0] : null;
+        $this->incoming_loaded = true;
+        $this->incoming_cached = (count($candidates) === 1) ? $candidates[0] : null;
+        return $this->incoming_cached;
     }
 
     /**
@@ -280,6 +303,105 @@ class user_folder_access {
      */
     public function delete_share_by_id(int $shareid): void {
         $this->ocs_call_xml('delete_share', ['share_id' => $shareid]);
+    }
+
+    /**
+     * List the current user's OWN re-shares of ALL items inside the collaborative
+     * folder in ONE OCS call (S30 US-3 extension, combined list: the folder
+     * re-share plus every file/sub-folder re-share).
+     *
+     * Verified on NC 34: 'get_shares?reshares=true' (without a path filter) lists
+     * exactly the shares INITIATED by the current user for paths that are re-shares
+     * (their incoming share is not included) - including re-shares of single files
+     * and sub-folders (item_type file/folder, path home-relative). This is the
+     * single source for the combined re-share list rendered to the student.
+     *
+     * @return \SimpleXMLElement[] List of share elements (id, share_with, permissions, path, item_type).
+     * @throws share_failed_exception
+     */
+    public function get_own_reshares(): array {
+        $xml = $this->ocs_call_xml('get_shares', [
+            'reshares' => 'true',
+        ]);
+        $shares = [];
+        foreach ($xml->data->element as $share) {
+            if ((string)$share->share_type === '0') {
+                $shares[] = $share;
+            }
+        }
+        return $shares;
+    }
+
+    /**
+     * List the items (files and sub-folders) of the user's collaborative folder from
+     * the USER's OWN WebDAV view (S30 US-3 extension: the re-share picker). Only what
+     * the student can see is selectable, so the picker uses this view instead of the
+     * system account's view.
+     *
+     * @param string $path Path of the folder RELATIVE TO THE USER'S HOME (no leading '/').
+     * @param int $maxnodes Safety cap on the number of returned nodes.
+     * @param bool $recursive Whether to descend into sub-folders (false = direct children only).
+     * @return array[] Flat list of ['name' => short name, 'path' => folder-relative path (no
+     *         leading '/', '/'-separated; append to the folder path for OCS calls), 'isdir' => bool].
+     * @throws \moodle_exception on connection error.
+     */
+    public function list_folder_tree(string $path, int $maxnodes = 1000, bool $recursive = true): array {
+        $this->initiate_webdavclient($this->userclient);
+        if (!$this->webdav->open()) {
+            throw new \moodle_exception(get_string('socketerror', 'mod_collaborativefolders'));
+        }
+
+        $base = rtrim($this->davbasepath, '/');
+        $root = $base . '/' . ltrim($path, '/');
+        // Folder-relative prefix to strip from the DAV-absolute paths (caller operates
+        // relative to the folder, so returned paths can be appended to the folder path
+        // for OCS calls).
+        $rootrel = ltrim(substr($root, strlen($base) + 1), '/');
+        $result = [];
+        $count = 0;
+
+        // Iterative depth-first traversal (avoids recursion limits on deep trees).
+        $queue = [$root];
+        while ($queue !== []) {
+            $current = array_pop($queue);
+            $entries = $this->webdav->ls($current);
+            if ($entries === false || !is_array($entries)) {
+                // Listing failed (transient error or permissions): skip this subtree.
+                continue;
+            }
+            foreach ($entries as $entry) {
+                if (!isset($entry['href'])) {
+                    continue;
+                }
+                // ls() returns URL-encoded hrefs; decode them so comparisons against the
+                // (unencoded) WebDAV paths work, then re-strip the DAV base prefix.
+                $href = urldecode(rtrim((string)$entry['href'], '/'));
+                // ls() returns the requested folder itself plus its children; skip the folder.
+                if ($href === $root || $href === $current) {
+                    continue;
+                }
+                $relative = substr($href, strlen($base) + 1);
+                $relative = ltrim($relative, '/');
+                if ($rootrel !== '' && strpos($relative, $rootrel . '/') === 0) {
+                    $relative = substr($relative, strlen($rootrel) + 1);
+                }
+                if ($relative === '') {
+                    continue;
+                }
+                $isdir = !empty($entry['resourcetype']) && strpos((string)$entry['resourcetype'], 'collection') !== false;
+                $result[] = ['name' => basename($href), 'path' => $relative, 'isdir' => $isdir];
+                if ($isdir && $recursive) {
+                    $queue[] = $href;
+                }
+                if (++$count >= $maxnodes) {
+                    $this->webdav->close();
+                    return $result;
+                }
+            }
+        }
+
+        $this->webdav->close();
+        return $result;
     }
 
     /**

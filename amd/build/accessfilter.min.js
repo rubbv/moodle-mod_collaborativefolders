@@ -83,7 +83,9 @@ define(['core/ajax', 'core/notification'], function(ajax, notification) {
 
         // Auto-submit the compact permission selects (change -> form submit). Each select
         // lives in its own tiny inline <form data-autosubmit>, so one change submits it.
-        table.querySelectorAll('form[data-autosubmit]').forEach((form) => {
+        // This covers BOTH the US-4 current-access table and the US-3 combined re-share
+        // list (S30), which uses the same row pattern.
+        container.querySelectorAll('form[data-autosubmit]').forEach((form) => {
             const sel = form.querySelector('select.cf-permselect');
             if (!sel) {
                 return;
@@ -94,5 +96,52 @@ define(['core/ajax', 'core/notification'], function(ajax, notification) {
         });
     };
 
-    return {init};
+    /**
+     * Initialise the combined re-share list filter (US-3, S30): the same plain
+     * case-insensitive name filter as the US-4 access table, scoped to the
+     * .collaborativefolders-reshare container; also wires the auto-submit selects
+     * of the re-share rows.
+     *
+     * @param {string} containerid Id of the .collaborativefolders-reshare container.
+     * @param {object} strings Localised strings (filternone).
+     */
+    const initreshare = function(containerid, strings) {
+        const cfg = {containerid, strings};
+        const container = document.getElementById(cfg.containerid);
+        if (!container) {
+            return;
+        }
+        const input = container.querySelector('input[data-region="resharefilter"]');
+        const table = container.querySelector('table[data-region="resharelist"]');
+        const info = container.querySelector('.cf-filterinfo');
+        if (input && table) {
+            const rows = Array.from(table.querySelectorAll('tbody tr'));
+            input.addEventListener('input', function() {
+                const needle = input.value.trim().toLowerCase();
+                let visible = 0;
+                rows.forEach((row) => {
+                    const name = (row.dataset.fullname || '') + ' ' + (row.dataset.item || '');
+                    const match = needle === '' || name.toLowerCase().indexOf(needle) !== -1;
+                    row.hidden = !match;
+                    if (match) {
+                        visible++;
+                    }
+                });
+                if (info) {
+                    info.hidden = visible !== 0;
+                }
+            });
+        }
+        container.querySelectorAll('form[data-autosubmit]').forEach((form) => {
+            const sel = form.querySelector('select.cf-permselect');
+            if (!sel) {
+                return;
+            }
+            sel.addEventListener('change', () => {
+                form.submit();
+            });
+        });
+    };
+
+    return {init, initreshare};
 });

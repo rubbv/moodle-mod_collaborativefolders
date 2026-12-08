@@ -57,6 +57,7 @@ class provider implements
                 'recipient' => 'privacy:metadata:collaborativefolders_reshare:recipient',
                 'shareid' => 'privacy:metadata:collaborativefolders_reshare:shareid',
                 'permissions' => 'privacy:metadata:collaborativefolders_reshare:permissions',
+                'path' => 'privacy:metadata:collaborativefolders_reshare:path',
             ],
             'privacy:metadata:collaborativefolders_reshare'
         );
