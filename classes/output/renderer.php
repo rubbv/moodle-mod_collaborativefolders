@@ -284,11 +284,13 @@ class renderer extends plugin_renderer_base {
                 'hasnc' => true,
             ];
 
-            // Folder share row (live permissions from the OCS share, fallback to stored value).
+            // Folder share row: live permissions straight from the OCS share listing. The
+            // link table row is display metadata (name/NC username) only - never a source
+            // for permissions: a stale row must not render as an access (the OCS listing
+            // is the single source of truth; S30: a user whose direct share was removed
+            // must not show up with the old stored permissions).
             $share = $foldershares[$username] ?? null;
-            $folderperm = $share !== null ? (int)$share->permissions
-                : (array_key_exists('permissions', (array)$record) ? (int)$record->permissions
-                    : \mod_collaborativefolders\event\share_permissions_changed::PERMISSIONS_ALL);
+            $folderperm = $share !== null ? (int)$share->permissions : 0;
 
             $files = [];
             foreach ($filesharesbyuser[(int)$record->userid] ?? [] as $fs) {
@@ -305,11 +307,12 @@ class renderer extends plugin_renderer_base {
                 ];
             }
 
-            // The current-access list only shows users that ACTUALLY hold an access
+            // The current-access list only shows users that ACTUALLY hold a DIRECT access
             // (folder share or at least one file share). In a 200-participant course
             // listing every linked account would be 200 "No access" rows; those users
-            // belong in the grant form above instead.
-            if ($folderperm === 0 && $files === []) {
+            // belong in the grant form above instead. Users reached only via another
+            // student's re-share hold no direct access and are not listed here either.
+            if ($share === null && $files === []) {
                 continue;
             }
 
