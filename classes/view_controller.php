@@ -448,24 +448,32 @@ class view_controller {
                 }
             }
         } else if ($permlevel < 16) {
-            // Downgrade re-shares that grant more than the student may keep.
+            // Downgrade: a re-share that GRANTS MORE than the student may now keep must go
+            // away; one that grants no more stays.
+            //
+            // Why DELETE and not clamp (PUT) or delete+recreate (both rejected after testing
+            // on dev NC 34.0.5):
+            //  - PUT: the system account (parent folder owner) may update a user's re-share via
+            //    OCS PUT ONLY while that user still holds the share bit (bit 16). Once the user
+            //    is bitless NC returns "may not share" even for a downgrade - so a clamp after
+            //    the downgrade is impossible.
+            //  - delete + recreate as system account: works, but the recreated share is owned
+            //    by the system account. The student's re-share list (OCS reshares=true) then
+            //    no longer shows it - the widget row and its management would break.
+            // Deleting by id always succeeds (regardless of the bit) and leaves the student's
+            // remaining re-shares untouched and still student-owned.
             foreach ($records as $record) {
                 if ((int)$record->permissions <= $permlevel) {
+                    // Grants no more than the student now holds: keep as-is.
                     continue;
                 }
                 try {
-                    $systemclient->update_share_permissions_by_id((int)$record->shareid, $permlevel);
-                    $DB->set_field('collaborativefolders_reshare', 'permissions', $permlevel, ['id' => $record->id]);
+                    $systemclient->delete_share_by_id((int)$record->shareid);
+                    $DB->delete_records('collaborativefolders_reshare', ['id' => $record->id]);
                 } catch (\moodle_exception $e) {
-                    // NC 34 (S22 finding): the folder owner may NOT update a user's re-share
-                    // (OCS PUT returns 403 "may not share"). Deleting it is the only consistent
-                    // state, because a student below the share bit cannot re-share it again.
-                    try {
-                        $systemclient->delete_share_by_id((int)$record->shareid);
-                        $DB->delete_records('collaborativefolders_reshare', ['id' => $record->id]);
-                    } catch (\moodle_exception $e2) {
-                        $failed++;
-                    }
+                    // Remote failure (e.g. share already gone): keep the record so the next
+                    // sync can retry; report the failure.
+                    $failed++;
                 }
             }
         }
