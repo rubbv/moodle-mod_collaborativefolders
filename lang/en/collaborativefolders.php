@@ -63,7 +63,7 @@ $string['issuervalidation_without'] = 'You have not selected an OAuth 2 issuer y
 $string['loginfailure'] = 'A problem occurred: Not authorised to connect to {$a}.';
 $string['loginfailure_usermismatch'] = '{$a->service} reports you as "{$a->remote}", but in Moodle you are logged in as "{$a->local}". For security, the connection was refused. Please <a href="{$a->logout}" target="_blank" rel="noopener">log out of {$a->service} in your browser</a>, then log in as "{$a->local}" there and connect again.';
 $string['loginsuccess'] = 'Successfully authorised to connect to {$a}.';
-$string['logoutsuccess'] = 'Successfully logged out from {$a}.';
+$string['logoutsuccess'] = 'Successfully logged out from {$a}. Note: your browser remains logged in to {$a}; if you are sharing this computer, please log out of {$a} in the browser as well.';
 $string['modulename'] = 'Collaborative folder';
 $string['modulename_help'] = 'Use collaborative folders to create folders in the cloud (ownCloud, Nextcloud) for students for collaborative work. The folder is shared individually with members of the chosen groups as soon as they like. You do not need to collect any email addresses from your participants, everything is automated!';
 $string['modulenameplural'] = 'Collaborative folders';
