@@ -1,6 +1,17 @@
 CHANGELOG
 =========
 
+v5.3-r11 (2026-12-09)
+------------------
+* Security fix: the login callback now verifies that the authorised remote
+  (Nextcloud) account matches the current Moodle user. Nextcloud's OAuth2
+  grant flow reuses an existing browser session without re-prompting for
+  login, so a stale Nextcloud session of another user would otherwise be
+  silently bound to this Moodle account. On a mismatch the token is
+  discarded and the user is told (with a direct link) to log out of the
+  remote service in their browser, log in with the matching account and
+  connect again.
+
 v5.3-r10 (2026-12-08)
 ------------------
 * Fix: US-4 downgrade of a student's re-shares now DELETES every re-share

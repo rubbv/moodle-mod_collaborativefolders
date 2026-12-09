@@ -65,6 +65,28 @@ if ($action === 'logout') {
 if ($action === 'login') {
     // Callback from remote system. Use received authorisation code to convert it into an access token.
     if ($userclient->check_login()) {
+        // Verify that the authorised remote account belongs to the current Moodle user.
+        // Nextcloud's grant flow reuses an existing browser session without re-prompting
+        // for login, so a stale Nextcloud session of another user would otherwise be
+        // silently bound to this Moodle account (wrong-user connection).
+        $remotename = $userclient->get_username();
+        if (mb_strtolower($remotename) !== mb_strtolower($USER->username)) {
+            // Discard the token of the foreign account and tell the user how to fix it.
+            $remoteurl = $userclient->get_remote_url();
+            $userclient->log_out();
+            redirect(
+                $nextpage,
+                get_string(
+                    'loginfailure_usermismatch',
+                    'mod_collaborativefolders',
+                    (object)['remote' => $remotename, 'local' => $USER->username, 'service' => $servicename,
+                        'logout' => $remoteurl . 'index.php/logout']
+                ),
+                null,
+                \core\output\notification::NOTIFY_ERROR
+            );
+            exit;
+        }
         // Token received! Continuing...
         redirect(
             $nextpage,
