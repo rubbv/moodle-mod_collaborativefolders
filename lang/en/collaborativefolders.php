@@ -61,6 +61,7 @@ $string['issuervalidation_notconnected'] = 'Currently the valid {$a} issuer is a
 $string['issuervalidation_valid'] = 'Currently the {$a} issuer is valid and active.';
 $string['issuervalidation_without'] = 'You have not selected an OAuth 2 issuer yet.';
 $string['loginfailure'] = 'A problem occurred: Not authorised to connect to {$a}.';
+$string['loginfailure_usermismatch'] = '{$a->service} reports you as "{$a->remote}", but in Moodle you are logged in as "{$a->local}". For security, the connection was refused. Please <a href="{$a->logout}" target="_blank" rel="noopener">log out of {$a->service} in your browser</a>, then log in as "{$a->local}" there and connect again.';
 $string['loginsuccess'] = 'Successfully authorised to connect to {$a}.';
 $string['logoutsuccess'] = 'Successfully logged out from {$a}.';
 $string['modulename'] = 'Collaborative folder';

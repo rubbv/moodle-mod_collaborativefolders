@@ -468,6 +468,16 @@ class user_folder_access {
     }
 
     /**
+     * Returns the base URL of the remote system (with trailing slash),
+     * e.g. for building the remote logout link in error messages.
+     *
+     * @return string Base URL with trailing slash.
+     */
+    public function get_remote_url(): string {
+        return rtrim($this->issuer->get('baseurl'), '/') . '/';
+    }
+
+    /**
      * For a given folder name, generate an HTTP URL where a browser would find the folder.
      * It is not checked whether that folder would actually exist.
      * @param string $foldername Name of a folder
