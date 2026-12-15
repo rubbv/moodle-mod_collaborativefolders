@@ -1,0 +1,76 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful to
+    you but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template mod_collaborativefolders/reshare
+
+    Re-share widget (US-3, S30 file granularity) for students: ONE combined
+    list of the user's own re-shares (the folder re-share and every file /
+    sub-folder re-share, each row with an auto-submitting permission select
+    incl. "remove access") and the add form (recipient + item tree with the
+    'whole course folder' row + lazy file tree, per-item permissions).
+
+    Context variables required for this template:
+    * canreshare - whether the user may create/change re-shares (false = manage
+      mode, existing re-shares can only be removed - e.g. after the teacher
+      downgraded the user to read-only)
+    * hasrows - whether the combined list has rows
+    * rowcount - number of re-share rows (badge label)
+    * rows - list of objects:
+        * rowid - safe unique row id
+        * shareid - NC share id of the re-share
+        * display - item display name (folder name or folder-relative path)
+        * isfile - whether the re-share targets a file (1/3) or a folder (1/15)
+        * fullname - recipient display name (filtering + a11y)
+        * permissions - current permissions (raw bitmask)
+        * manage - whether permission changes are offered (false = delete only)
+        * form - rendered auto-submitting select (HTML)
+    * addform - rendered add form (HTML)
+}}
+<div class="collaborativefolders-reshare" id="collabfolders-reshare">
+    <h4>{{#str}}reshare_header, mod_collaborativefolders{{/str}}</h4>
+    {{^canreshare}}
+        <p class="alert alert-info">{{#str}}reshare_manage_only, mod_collaborativefolders{{/str}}</p>
+    {{/canreshare}}
+    {{#hasrows}}
+    <div class="d-flex align-items-center justify-content-between mb-1">
+        <h5 class="mb-0">{{#str}}reshare_current, mod_collaborativefolders{{/str}}
+            <span class="badge text-bg-secondary">{{rowcount}}</span></h5>
+        <input type="text" class="form-control form-control-sm w-auto"
+               data-region="resharefilter" aria-label="{{#str}}reshare_filter, mod_collaborativefolders{{/str}}">
+    </div>
+    <table class="table table-sm table-striped align-middle w-100" data-region="resharelist">
+        <thead>
+            <tr>
+                <th scope="col">{{#str}}reshare_item_label, mod_collaborativefolders{{/str}}</th>
+                <th scope="col">{{#str}}reshare_recipient_label, mod_collaborativefolders{{/str}}</th>
+                <th scope="col">{{#str}}reshare_permissions_label, mod_collaborativefolders{{/str}}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {{#rows}}
+            <tr data-fullname="{{fullname}}" data-item="{{display}}">
+                <td>{{#isfile}}&#128196; {{/isfile}}{{^isfile}}&#128193; {{/isfile}}{{display}}</td>
+                <td>{{fullname}}</td>
+                <td>{{{form}}}</td>
+            </tr>
+            {{/rows}}
+        </tbody>
+    </table>
+    <p class="form-help cf-filterinfo" hidden>{{#str}}access_filternone, mod_collaborativefolders{{/str}}</p>
+    {{/hasrows}}
+    {{{addform}}}
+</div>

@@ -1,0 +1,110 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template mod_collaborativefolders/access
+
+    US-4 access widget sized for large courses (20-200+ participants).
+
+    * Grant access: ONE core autocomplete multi-select (search + chips) for the
+      users and a compact item tree (whole folder row + lazy file tree).
+    * Current accesses: ONE COMPACT ROW PER USER: the user name, a SINGLE
+      auto-submitting permission select (0 = "remove access", any other value
+      updates/sets the folder permission - no separate apply or remove button),
+      and - if the user has file shares - a small toggle that expands one
+      tiny row per file (file name + its own auto-submitting select).
+    * A client-side filter box narrows the user list.
+
+    Context variables required for this template:
+    * grantform - rendered grant form (HTML)
+    * hascurrent - whether the current-access table has rows
+    * currentcount - number of user rows (badge label)
+    * current - list of objects (one per user):
+        * rowid - safe unique id (collapse target)
+        * username - NC/SciEbo username
+        * fullname - display name (filtering + a11y)
+        * folderperm - raw folder permission bitmask (0 = none)
+        * folderpermoptions - rendered auto-submit folder select (HTML)
+        * files - list of objects:
+            * path - folder-relative path
+            * permissions - raw permission bitmask (1/3)
+            * permoptions - rendered auto-submit file select (HTML)
+        * filecount - number of file shares (badge label)
+}}
+<div class="collaborativefolders-access" id="collabfolders-access">
+    <h4>{{#str}}access_header, mod_collaborativefolders{{/str}}</h4>
+    <p class="form-help">{{#str}}fileshare_hint, mod_collaborativefolders{{/str}}</p>
+
+    <div class="card mb-3">
+        <div class="card-header">
+            <h5 class="mb-0">{{#str}}fileshare_grant, mod_collaborativefolders{{/str}}</h5>
+        </div>
+        <div class="card-body">
+            {{{grantform}}}
+        </div>
+    </div>
+
+    {{#hascurrent}}
+    <div class="d-flex align-items-center justify-content-between mb-1">
+        <h5 class="mb-0">{{#str}}access_current, mod_collaborativefolders{{/str}}
+            <span class="badge text-bg-secondary">{{currentcount}}</span></h5>
+        <div class="input-group input-group-sm" style="max-width: 240px;">
+            <input type="search" class="form-control" id="collabfolders-access-filter"
+                   data-region="accessfilter" aria-label="{{#str}}access_filter, mod_collaborativefolders{{/str}}">
+        </div>
+    </div>
+    <table class="table table-sm table-striped align-middle w-100" data-region="currentaccess">
+        <thead>
+            <tr>
+                <th scope="col">{{#str}}permissions_user, mod_collaborativefolders{{/str}}</th>
+                <th scope="col">{{#str}}access_folder, mod_collaborativefolders{{/str}}</th>
+                <th scope="col">{{#str}}fileshare_files, mod_collaborativefolders{{/str}}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {{#current}}
+            <tr data-username="{{username}}" data-fullname="{{fullname}}">
+                <td class="cf-usercell">{{fullname}}</td>
+                <td class="cf-foldercell">{{{folderpermoptions}}}</td>
+                <td class="cf-filescell">
+                    {{#filecount}}
+                        <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none cf-filestoggle"
+                                data-bs-toggle="collapse"
+                                data-bs-target="#{{rowid}}"
+                                aria-expanded="false"
+                                aria-controls="{{rowid}}">
+                            <span class="cf-filestoggle-icon">&#9656;</span>
+                            <span class="badge text-bg-light">{{filecount}}</span>
+                        </button>
+                        <div class="collapse" id="{{rowid}}">
+                            <div class="cf-filelist small">
+                                {{#files}}
+                                <div class="cf-fileline d-flex align-items-center gap-2">
+                                    <span class="cf-filepath text-truncate flex-grow-1" title="{{path}}">{{path}}</span>
+                                    <span class="flex-shrink-0">{{{permoptions}}}</span>
+                                </div>
+                                {{/files}}
+                            </div>
+                        </div>
+                    {{/filecount}}
+                </td>
+            </tr>
+            {{/current}}
+        </tbody>
+    </table>
+    <p class="form-help cf-filterinfo" hidden>{{#str}}access_filternone, mod_collaborativefolders{{/str}}</p>
+    {{/hascurrent}}
+</div>

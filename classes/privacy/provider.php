@@ -44,8 +44,34 @@ class provider implements
                 'groupid' => 'privacy:metadata:collaborativefolders_link:groupid',
                 'link' => 'privacy:metadata:collaborativefolders_link:link',
                 'owncloudusername' => 'privacy:metadata:collaborativefolders_link:owncloudusername',
+                'permissions' => 'privacy:metadata:collaborativefolders_link:permissions',
             ],
             'privacy:metadata:collaborativefolders_link'
+        );
+        $collection->add_database_table(
+            'collaborativefolders_reshare',
+            [
+                'userid' => 'privacy:metadata:collaborativefolders_reshare:userid',
+                'cmid' => 'privacy:metadata:collaborativefolders_reshare:cmid',
+                'groupid' => 'privacy:metadata:collaborativefolders_reshare:groupid',
+                'recipient' => 'privacy:metadata:collaborativefolders_reshare:recipient',
+                'shareid' => 'privacy:metadata:collaborativefolders_reshare:shareid',
+                'permissions' => 'privacy:metadata:collaborativefolders_reshare:permissions',
+                'path' => 'privacy:metadata:collaborativefolders_reshare:path',
+            ],
+            'privacy:metadata:collaborativefolders_reshare'
+        );
+        $collection->add_database_table(
+            'collaborativefolders_fileshare',
+            [
+                'userid' => 'privacy:metadata:collaborativefolders_fileshare:userid',
+                'cmid' => 'privacy:metadata:collaborativefolders_fileshare:cmid',
+                'groupid' => 'privacy:metadata:collaborativefolders_fileshare:groupid',
+                'path' => 'privacy:metadata:collaborativefolders_fileshare:path',
+                'shareid' => 'privacy:metadata:collaborativefolders_fileshare:shareid',
+                'permissions' => 'privacy:metadata:collaborativefolders_fileshare:permissions',
+            ],
+            'privacy:metadata:collaborativefolders_fileshare'
         );
         return $collection;
     }
@@ -77,7 +103,7 @@ class provider implements
         [$contextsql, $contextparams] = $DB->get_in_or_equal($contextlist->get_contextids(), SQL_PARAMS_NAMED);
 
         $sql = "
-            SELECT cm.id AS cmid, cl.groupid, cl.link, cl.owncloudusername
+            SELECT cm.id AS cmid, cl.groupid, cl.link, cl.owncloudusername, cl.permissions
               FROM {context} ctx
               JOIN {course_modules} cm ON cm.id = ctx.instanceid
               JOIN {modules} m ON m.id = cm.module AND m.name = 'collaborativefolders'
@@ -106,6 +132,7 @@ class provider implements
                 'groupid' => $link->groupid,
                 'link' => $link->link,
                 'owncloudusername' => $link->owncloudusername,
+                'permissions' => $link->permissions,
             ];
         }
         $links->close();
@@ -125,8 +152,20 @@ class provider implements
         $context = \context_module::instance($cmid);
         $contextdata = helper::get_context_data($context, $user);
 
+        // The user's own re-shares (US-3 tracking) and file shares granted to the user
+        // (US-4, file granularity) belong to the same export.
+        global $DB;
+        $reshares = $DB->get_records('collaborativefolders_reshare', ['cmid' => $cmid, 'userid' => $user->id],
+            'groupid ASC');
+        $fileshares = $DB->get_records('collaborativefolders_fileshare', ['cmid' => $cmid, 'userid' => $user->id],
+            'groupid ASC, path ASC');
+
         // Merge with checklist data and write it.
-        $contextdata = (object)array_merge((array)$contextdata, ['links' => $links]);
+        $contextdata = (object)array_merge((array)$contextdata, [
+            'links' => $links,
+            'reshares' => $reshares,
+            'fileshares' => $fileshares,
+        ]);
         writer::with_context($context)->export_data([], $contextdata);
 
         // Write generic module intro files.
@@ -150,6 +189,16 @@ class provider implements
             'cmid = :cmid',
             ['cmid' => $cm->id]
         );
+        $DB->delete_records_select(
+            'collaborativefolders_reshare',
+            'cmid = :cmid',
+            ['cmid' => $cm->id]
+        );
+        $DB->delete_records_select(
+            'collaborativefolders_fileshare',
+            'cmid = :cmid',
+            ['cmid' => $cm->id]
+        );
     }
 
     #[\Override]
@@ -169,6 +218,16 @@ class provider implements
             }
             $DB->delete_records_select(
                 'collaborativefolders_link',
+                'cmid = :cmid AND userid = :userid',
+                ['cmid' => $cm->id, 'userid' => $userid]
+            );
+            $DB->delete_records_select(
+                'collaborativefolders_reshare',
+                'cmid = :cmid AND userid = :userid',
+                ['cmid' => $cm->id, 'userid' => $userid]
+            );
+            $DB->delete_records_select(
+                'collaborativefolders_fileshare',
                 'cmid = :cmid AND userid = :userid',
                 ['cmid' => $cm->id, 'userid' => $userid]
             );
