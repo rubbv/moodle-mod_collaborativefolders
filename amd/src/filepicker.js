@@ -25,11 +25,11 @@
  *  - the indented item name,
  *  - a per-item permission select.
  *
- * @package    mod_collaborativefolders
+ * @package
  * @copyright  2026 Learnweb, University of Münster
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
-define(['core/ajax', 'core/notification'], function(ajax, notification) {
+define([], function() {
     /**
      * Initialise the picker (js_call_amd passes the config array's elements
      * as POSITIONAL arguments, not as a single cfg object).

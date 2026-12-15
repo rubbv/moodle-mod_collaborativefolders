@@ -1,7 +1,14 @@
 CHANGELOG
 =========
 
-v5.3-r11 (2026-12-09)
+v5.3-r13 (2026-12-15)
+------------------
+* Build: the files in amd/build/ are now real `grunt amd` (rollup) output
+  instead of 1:1 copies of amd/src/. Lint clean against the Moodle 5.3
+  AMD eslint rules (empty @package tag, unused define() imports removed,
+  LF line endings). Source maps are committed alongside, as done for core.
+
+v5.3-r12 (2026-12-09)
 ------------------
 * Security fix: the login callback now verifies that the authorised remote
   (Nextcloud) account matches the current Moodle user. Nextcloud's OAuth2
